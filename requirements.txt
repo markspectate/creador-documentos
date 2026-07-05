@@ -1,3 +1,4 @@
 PySide6
 python-docx
 matplotlib
+pygments

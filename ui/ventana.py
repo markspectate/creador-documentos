@@ -35,7 +35,7 @@ from herramientas import formas as motor_formas
 from herramientas import hoja as motor_hoja
 from herramientas import resaltador
 from herramientas.lapiz import COLORES_LAPIZ
-from ui.dialogos import DialogoFormula, DialogoImagen
+from ui.dialogos import DialogoCodigo, DialogoFormula, DialogoImagen
 from ui.paleta import PaletaFlotante
 
 ESTILO_BARRA = """
@@ -645,9 +645,15 @@ class VentanaPrincipal(QMainWindow):
             "en el texto y se convierte al cerrar las llaves"
         ))
         a_formula.triggered.connect(lambda: self._insertar_formula())
-        barra.addActions([a_imagen, a_formula])
-        self.secciones_barra["insertar"] = ("Imagen y fórmula", [
-            a_imagen, a_formula, barra.addSeparator(),
+        a_codigo = QAction("</>", self, toolTip=(
+            "Insertar bloque de código con colores (SQL, Python, C++ o "
+            "JavaScript) — atajo: escribí ```python, el código y ``` para "
+            "cerrar, directo en la hoja"
+        ))
+        a_codigo.triggered.connect(self._insertar_codigo)
+        barra.addActions([a_imagen, a_formula, a_codigo])
+        self.secciones_barra["insertar"] = ("Imagen, fórmula y código", [
+            a_imagen, a_formula, a_codigo, barra.addSeparator(),
         ])
 
         # --- Formas ---------------------------------------------------------
@@ -1041,6 +1047,14 @@ class VentanaPrincipal(QMainWindow):
             cursor.setPosition(reemplazar_en - 1)
             cursor.setPosition(reemplazar_en, QTextCursor.MoveMode.KeepAnchor)
         editor.insertar_formula(dialogo.latex(), dialogo.png, cursor)
+
+    def _insertar_codigo(self) -> None:
+        dialogo = DialogoCodigo(self)
+        if dialogo.exec() != DialogoCodigo.DialogCode.Accepted:
+            return
+        editor = self._editor_activo()
+        editor.insertar_codigo(dialogo.codigo(), dialogo.lenguaje())
+        editor.setFocus()
 
     def _imagen_doble_clic(self, posicion: int, formato: QTextImageFormat) -> None:
         pagina = self.sender()

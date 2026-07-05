@@ -44,6 +44,7 @@ from PySide6.QtWidgets import QTextEdit
 
 from core import fuentes
 from formulas import latex as motor_latex
+from herramientas import codigo as motor_codigo
 from herramientas import formas as motor_formas
 from herramientas import hoja as motor_hoja
 from herramientas.lapiz import ModeloTrazos, cursor_lapiz, dibujar_trazo
@@ -166,6 +167,7 @@ class EditorTexto(QTextEdit):
         self._pausa_conversion = False
         # códigos cuya conversión el usuario deshizo: no se reconvierten
         self._formulas_vetadas: set[str] = set()
+        self._cercos_vetados: set[str] = set()
         self._numero_bloque_anterior = 0
         self.cursorPositionChanged.connect(self._al_mover_cursor)
 
@@ -542,6 +544,9 @@ class EditorTexto(QTextEdit):
         bloque = self.textCursor().block()
         for _, _, codigo in self._formulas_en(bloque.text()):
             self._formulas_vetadas.add(codigo)
+        cerco = self._buscar_cerco()
+        if cerco is not None:
+            self._cercos_vetados.add(cerco[2])
 
     def _al_mover_cursor(self) -> None:
         """Convierte los {{formula}} completos que el cursor ya no está
@@ -557,6 +562,7 @@ class EditorTexto(QTextEdit):
             return
         for numero in {actual, anterior}:
             self._convertir_formulas_en_bloque(numero)
+        self._convertir_cercos()
 
     @staticmethod
     def _formulas_en(texto: str) -> list[tuple[int, int, str]]:
@@ -622,6 +628,72 @@ class EditorTexto(QTextEdit):
                 cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
                 cursor.removeSelectedText()
                 self.insertar_formula(codigo, png, cursor)
+            cursor.endEditBlock()
+        finally:
+            self._convirtiendo_formulas = False
+
+    # ------------------------------------------------------------------
+    # Bloques de código (```lenguaje ... ```)
+    # ------------------------------------------------------------------
+
+    def insertar_codigo(self, codigo: str, lenguaje: str) -> None:
+        """Inserta un bloque de código coloreado en el cursor (botón </>).
+        Si no entra en la hoja, se rechaza entero como un pegado."""
+        desbordaba = self.desborda()
+        motor_codigo.insertar_codigo(self.textCursor(), codigo, lenguaje)
+        if not desbordaba and self.desborda():
+            self.undo()
+            self.contenido_no_cabe.emit()
+
+    def _buscar_cerco(self) -> tuple[int, int, str, str] | None:
+        """Primer cerco ```lenguaje ... ``` completo cuyo interior no está
+        editando el cursor. Devuelve (inicio, fin, código, lenguaje) con
+        posiciones del documento (fin = final de la línea de cierre)."""
+        caret = self.textCursor().position()
+        apertura: tuple | None = None  # (bloque de apertura, lenguaje)
+        bloque = self.document().firstBlock()
+        while bloque.isValid():
+            texto = bloque.text().strip()
+            if apertura is None:
+                lenguaje = motor_codigo.lenguaje_de_cerco(texto)
+                if lenguaje is not None:
+                    apertura = (bloque, lenguaje)
+            elif texto == "```":
+                bloque_apertura, lenguaje = apertura
+                apertura = None
+                # Con el cursor entre la apertura y el cierre (incluida la
+                # línea ```lenguaje, que puede estar a medio escribir) el
+                # cerco todavía se está editando.
+                if not (bloque_apertura.position() <= caret < bloque.position()):
+                    lineas = []
+                    linea = bloque_apertura.next()
+                    while linea.isValid() and linea.position() < bloque.position():
+                        lineas.append(linea.text())
+                        linea = linea.next()
+                    codigo = "\n".join(lineas)
+                    if codigo.strip() and codigo not in self._cercos_vetados:
+                        return (bloque_apertura.position(),
+                                bloque.position() + bloque.length() - 1,
+                                codigo, lenguaje)
+            bloque = bloque.next()
+        return None
+
+    def _convertir_cercos(self) -> None:
+        """Convierte un cerco completo en su bloque de código coloreado
+        (uno por movimiento de cursor alcanza: el siguiente movimiento
+        agarra el próximo). La conversión es un solo paso de deshacer."""
+        datos = self._buscar_cerco()
+        if datos is None:
+            return
+        inicio, fin, codigo, lenguaje = datos
+        self._convirtiendo_formulas = True
+        try:
+            cursor = QTextCursor(self.document())
+            cursor.beginEditBlock()
+            cursor.setPosition(inicio)
+            cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+            motor_codigo.insertar_codigo(cursor, codigo, lenguaje)
             cursor.endEditBlock()
         finally:
             self._convirtiendo_formulas = False

@@ -49,6 +49,7 @@ En Windows: `.venv\Scripts\python main.py` (o el `.bat` del paso 6 de la guía).
 | Personalizar la barra | Botón ⚙ (al final de la barra): tildá/destildá grupos enteros (fuente, listas, imagen…) para dejar solo lo que usás. Se recuerda entre sesiones (`~/.config/creador-documentos/config.json`); los atajos de teclado siguen andando aunque el grupo esté oculto |
 | Hoja llena | Al tipear en una hoja llena, el cursor (y lo tipeado) siguen en la hoja siguiente; un pegado que no entra se rechaza con aviso; si un cambio de formato desborda la hoja, aparece un triángulo rojo (eso no sale en el PDF) |
 | Fórmulas LaTeX | Botón ∑ (el código va entre llaves `{{ }}`, con vista previa y plantillas) o escribir `{{fórmula}}` directo en el texto; doble clic para reeditar |
+| Bloques de código | Botón `</>` (SQL, Python, C++ o JavaScript) o, estilo Obsidian, escribir directo en la hoja una línea <code>```python</code> (o sql, cpp, js), el código y una línea <code>```</code>: se convierte al cerrar el cerco (Ctrl+Z lo revierte). Colores clásicos del tema claro de VS Code, horneados como formato de texto: se guardan en el `.cdoc` y salen en el PDF y el DOCX |
 | Formas | Botón △: cuadrado, rectángulo, triángulo, flecha, línea o **cuadro de texto** flotantes (no anclados al texto): se insertan en el centro y se arrastran a cualquier parte de la hoja. Clic en el contorno selecciona (manijas para redimensionar o mover extremos), flechas del teclado la mueven fino, Supr la borra; doble clic en un cuadro de texto lo reedita. Colores negro/rojo/azul en el mismo menú. Se exportan al PDF, no al DOCX |
 | Gestión de hojas | Clic derecho sobre una hoja: insertar antes/después, duplicar, eliminar. Cada hoja muestra su número abajo (solo en pantalla) |
 | Buscar | Ctrl+F: busca en todas las hojas, muestra el total y salta a cada coincidencia (Enter/▼ siguiente, ▲ anterior, Esc cierra) |
@@ -84,6 +85,7 @@ ui/
   paleta.py        Paleta flotante de accesos rápidos (arrastrable)
   dialogos.py      Diálogos de tamaño de imagen y de fórmula
 herramientas/      Una herramienta por módulo (agregar acá las nuevas)
+  codigo.py        Bloques de código coloreados (Pygments, paleta VS Code)
   formas.py        Formas flotantes (rectángulo/triángulo/flecha/línea)
   hoja.py          Tipos de hoja (rayada/cuadriculada/margen de cuaderno)
   lapiz.py         Modelo de trazos a mano alzada (el editor los pinta)
@@ -110,5 +112,5 @@ tests/
 
 ## Dependencias
 
-Aisladas en `.venv` (PySide6, python-docx, matplotlib). El sistema solo
-aporta las fuentes (Liberation, Carlito y Latin Modern, ya instaladas).
+Aisladas en `.venv` (PySide6, python-docx, matplotlib, pygments). El sistema
+solo aporta las fuentes (Liberation, Carlito y Latin Modern, ya instaladas).

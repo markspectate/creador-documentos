@@ -1,13 +1,15 @@
-"""Diálogos auxiliares: tamaño de imagen y editor de fórmulas LaTeX."""
+"""Diálogos auxiliares: tamaño de imagen, fórmulas LaTeX y bloques de código."""
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QSpinBox, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFormLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QSpinBox,
+    QVBoxLayout,
 )
 
 from formulas import latex as motor_latex
+from herramientas import codigo as motor_codigo
 
 
 class DialogoImagen(QDialog):
@@ -183,3 +185,61 @@ class DialogoFormula(QDialog):
     def latex(self) -> str:
         # Tolera que el usuario escriba las llaves o los $ por su cuenta.
         return motor_latex.limpiar(self.entrada.text())
+
+
+class DialogoCodigo(QDialog):
+    """Pegar o escribir código y elegir el lenguaje (botón </>)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Insertar código")
+        self.setMinimumSize(520, 380)
+
+        self.combo_lenguaje = QComboBox()
+        self.combo_lenguaje.addItems(motor_codigo.LENGUAJES.keys())
+
+        fila_lenguaje = QHBoxLayout()
+        fila_lenguaje.addWidget(QLabel("Lenguaje:"))
+        fila_lenguaje.addWidget(self.combo_lenguaje)
+        fila_lenguaje.addStretch()
+
+        self.entrada = QPlainTextEdit()
+        self.entrada.setPlaceholderText("Pegá o escribí el código acá…")
+        self.entrada.setStyleSheet(
+            "font-family: 'Consolas', 'DejaVu Sans Mono', monospace;"
+            "font-size: 13px;"
+        )
+        self.entrada.setTabStopDistance(
+            4 * self.entrada.fontMetrics().horizontalAdvance(" ")
+        )
+
+        atajo = QLabel(
+            "Atajo: también podés escribir el bloque directo en la hoja, "
+            "estilo Obsidian — una línea <code>```python</code> (o sql, cpp, "
+            "js), el código, y una línea <code>```</code> para cerrar."
+        )
+        atajo.setWordWrap(True)
+        atajo.setStyleSheet("color: #666; font-size: 12px;")
+
+        self.botones = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        self.botones.accepted.connect(self.accept)
+        self.botones.rejected.connect(self.reject)
+        self.botones.button(QDialogButtonBox.StandardButton.Ok).setEnabled(False)
+        self.entrada.textChanged.connect(lambda: self.botones.button(
+            QDialogButtonBox.StandardButton.Ok
+        ).setEnabled(bool(self.entrada.toPlainText().strip())))
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(fila_lenguaje)
+        layout.addWidget(self.entrada)
+        layout.addWidget(atajo)
+        layout.addWidget(self.botones)
+        self.entrada.setFocus()
+
+    def codigo(self) -> str:
+        return self.entrada.toPlainText().rstrip()
+
+    def lenguaje(self) -> str:
+        return motor_codigo.LENGUAJES[self.combo_lenguaje.currentText()]

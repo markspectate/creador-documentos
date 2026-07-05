@@ -115,6 +115,9 @@ def _catalogo(ventana) -> dict:
         "QToolButton { text-decoration: underline; }"))
     entradas["formula"] = ("Fórmula", simple(
         "∑", "Insertar fórmula LaTeX", ventana._insertar_formula))
+    entradas["codigo"] = ("Código", simple(
+        "</>", "Insertar bloque de código con colores",
+        ventana._insertar_codigo))
     entradas["imagen"] = ("Imagen", simple(
         "🖼", "Insertar imagen", ventana._insertar_imagen))
     entradas["deshacer"] = ("Deshacer", simple(

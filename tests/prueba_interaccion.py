@@ -440,6 +440,52 @@ def main() -> None:
     assert all(a.isVisible() for a in acciones_fuente)
     print("OK  ⚙ oculta/muestra grupos de la barra y lo recuerda entre sesiones")
 
+    # --- Bloques de código ```lenguaje ... ``` -----------------------------
+    from herramientas import codigo as motor_codigo
+    hoja_codigo = ventana.paginas[-1]
+    hoja_codigo.setFocus()
+    ventana._editor_con_foco = hoja_codigo
+    fin_cod = hoja_codigo.textCursor()
+    fin_cod.movePosition(fin_cod.MoveOperation.End)
+    hoja_codigo.setTextCursor(fin_cod)
+
+    QTest.keyClicks(hoja_codigo, "```python")
+    QTest.keyClick(hoja_codigo, Qt.Key.Key_Return)
+    QTest.keyClicks(hoja_codigo, "if x:")
+    QTest.keyClick(hoja_codigo, Qt.Key.Key_Return)
+    QTest.keyClicks(hoja_codigo, "    y = 1  # nota")
+    QTest.keyClick(hoja_codigo, Qt.Key.Key_Return)
+    assert "```python" in hoja_codigo.toPlainText(), \
+        "el cerco se convirtió antes de cerrarse"
+    QTest.keyClicks(hoja_codigo, "```")
+
+    texto_hoja = hoja_codigo.toPlainText()
+    assert "```" not in texto_hoja, "el cerco no se convirtió al cerrarse"
+    assert "if x:" in texto_hoja and "y = 1" in texto_hoja
+
+    def formato_en(pagina, fragmento):
+        c = pagina.textCursor()
+        c.setPosition(pagina.toPlainText().index(fragmento) + 1)
+        return c.charFormat()
+
+    assert formato_en(hoja_codigo, "if x").foreground().color().name() == "#0000ff", \
+        "el if no quedó azul"
+    assert formato_en(hoja_codigo, "# nota").foreground().color().name() == "#008000", \
+        "el comentario no quedó verde"
+    assert formato_en(hoja_codigo, "if x").fontFamilies() == motor_codigo.FUENTES_MONO
+    bloque_cod = hoja_codigo.document().findBlock(texto_hoja.index("if x"))
+    assert bloque_cod.blockFormat().background().color().name() == \
+        motor_codigo.FONDO_BLOQUE, "el bloque no tiene fondo gris"
+
+    # Ctrl+Z devuelve el texto con los cercos y no se reconvierte solo
+    hoja_codigo.deshacer()
+    assert "```python" in hoja_codigo.toPlainText(), \
+        "deshacer no restauró el cerco literal"
+    QTest.keyClicks(hoja_codigo, "z")
+    assert "```python" in hoja_codigo.toPlainText(), \
+        "el cerco deshecho se reconvirtió solo"
+    print("OK  ```python ... ``` se convierte en bloque coloreado; Ctrl+Z lo revierte")
+
     # --- Paleta flotante -------------------------------------------------
     from herramientas import resaltador
     paleta = ventana.paleta

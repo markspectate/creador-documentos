@@ -109,6 +109,28 @@ def main() -> None:
     # Escribir en la hoja 1 agregó sola una hoja 2 vacía; se le pone texto
     assert len(ventana.paginas) >= 2, "no se generó la hoja siguiente"
     ventana.paginas[1].textCursor().insertText("Contenido de la segunda hoja")
+
+    # Bloque de código coloreado en la hoja 2 (persiste en el .cdoc)
+    from herramientas import codigo as motor_codigo
+    hoja2 = ventana.paginas[1]
+    fin2 = hoja2.textCursor()
+    fin2.movePosition(fin2.MoveOperation.End)
+    hoja2.setTextCursor(fin2)
+    hoja2.insertar_codigo("SELECT nombre FROM tabla -- comentario", "sql")
+
+    def formato_en(pagina, fragmento_texto, desplazamiento=1):
+        posicion = pagina.toPlainText().index(fragmento_texto)
+        c = pagina.textCursor()
+        c.setPosition(posicion + desplazamiento)
+        return c.charFormat()
+
+    formato_kw = formato_en(hoja2, "SELECT")
+    assert formato_kw.foreground().color().name() == "#0000ff", \
+        f"SELECT no quedó azul: {formato_kw.foreground().color().name()}"
+    assert formato_kw.fontFixedPitch(), "el código no quedó monoespaciado"
+    formato_com = formato_en(hoja2, "-- comentario")
+    assert formato_com.foreground().color().name() == "#008000", \
+        "el comentario SQL no quedó verde"
     assert "segunda hoja" not in ventana.paginas[0].toPlainText(), \
         "las hojas no son independientes"
 
@@ -129,6 +151,19 @@ def main() -> None:
         f"el texto cambió tras recargar: {textos_despues} != {textos_antes}"
     assert ventana.paginas[0].trazos.hay_trazos(), "se perdieron los trazos al recargar"
     assert ventana.paginas[0].recursos, "se perdieron los recursos de imagen al recargar"
+    # Los colores del código sobreviven el guardar/recargar (van en el HTML)
+    hoja2_recargada = ventana.paginas[1]
+    formato_kw = formato_en(hoja2_recargada, "SELECT")
+    assert formato_kw.foreground().color().name() == "#0000ff", \
+        "el color del código se perdió al recargar"
+    # (el flag fixedPitch no viaja en el HTML; la lista de familias sí,
+    # y es la que decide la fuente en pantalla y en las exportaciones)
+    assert formato_kw.fontFamilies() == motor_codigo.FUENTES_MONO, \
+        "la fuente monoespaciada se perdió al recargar"
+    bloque_codigo = hoja2_recargada.document().findBlock(
+        hoja2_recargada.toPlainText().index("SELECT"))
+    assert bloque_codigo.blockFormat().background().color().name() == \
+        motor_codigo.FONDO_BLOQUE, "el fondo gris del bloque se perdió al recargar"
     formas = ventana.paginas[0].formas.formas
     assert len(formas) == 2, f"se perdieron formas al recargar: {len(formas)}"
     assert {f.tipo for f in formas} == {"rectangulo", "flecha"}
