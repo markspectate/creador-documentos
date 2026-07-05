@@ -1,0 +1,10 @@
+# Entorno virtual y caches de Python
+.venv/
+__pycache__/
+*.pyc
+
+# Config local de herramientas
+.claude/
+
+# Respaldos que genera la app al guardar
+*.cdoc~
