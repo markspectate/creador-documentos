@@ -227,6 +227,37 @@ def main() -> None:
     print(f"OK  abrir PDF para anotar: 2 páginas de fondo, resaltado, "
           f"recarga y reexportación ({ruta_pdf_anotado})")
 
+    # Lupa: aparece al mover el mouse sobre una hoja, pinta la zona
+    # ampliada, cambia de aumento y se oculta al salir de la hoja.
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    pagina_lupa = ventana.paginas[0]
+    ventana.boton_lupa.setChecked(True)
+    movimiento = QMouseEvent(
+        QEvent.Type.MouseMove, QPointF(300, 300), QPointF(500, 500),
+        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    QApplication.sendEvent(pagina_lupa.viewport(), movimiento)
+    # (isHidden y no isVisible: la ventana entera está oculta en la prueba)
+    assert not ventana.lupa.isHidden(), "la lupa no apareció al mover el mouse"
+    imagen_lupa = ventana.lupa.grab().toImage()
+    from herramientas.lupa import COLOR_FUERA
+    gris = QColor(COLOR_FUERA).rgb()
+    # Puntos lejos de la cruz del centro y del borde azul: si todos son
+    # grises, el render de la hoja no pintó nada.
+    assert any(imagen_lupa.pixel(x, y) != gris
+               for x, y in ((40, 40), (120, 200), (320, 60), (250, 190))), \
+        "la lupa quedó vacía (todo gris): no renderizó la hoja"
+    ventana._factor_lupa(3)
+    assert ventana.lupa.factor == 3
+    assert preferencias.cargar()["lupa_factor"] == 3, \
+        "el aumento de la lupa no se recordó en el config"
+    QApplication.sendEvent(pagina_lupa.viewport(), QEvent(QEvent.Type.Leave))
+    assert ventana.lupa.isHidden(), "la lupa no se ocultó al salir"
+    ventana.boton_lupa.setChecked(False)
+    print("OK  lupa: sigue al mouse, amplía, recuerda el aumento y se oculta")
+
     # Migración v1 -> v2: un .cdoc viejo (hoja continua larga) se reparte
     from core.editor import EditorTexto
     continuo = EditorTexto()

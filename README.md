@@ -62,6 +62,7 @@ En Windows: `.venv\Scripts\python main.py` (o el `.bat` del paso 6 de la guía).
 | Guardar / abrir | Formato propio `.cdoc` (Ctrl+S / Ctrl+O), editable después |
 | Exportar | Archivo → Exportar a PDF / Word |
 | **Anotar un PDF** | Archivo → «Abrir PDF para anotar…» (Ctrl+Shift+O): cada página del PDF queda como fondo de una hoja y encima se puede subrayar y marcar con el lápiz ✏ y su **modo resaltador** (en el menú del lápiz: trazo grueso translúcido amarillo/verde/rosa), agregar formas y flechas △, cuadros de texto y hasta escribir. Se guarda como `.cdoc` (sin pisar el PDF original) y con «Exportar a PDF» sale el PDF ya anotado |
+| **Lupa** | Botón 🔍: ventanita de aumento (2×, 3× o 4×, en el menú del botón) que sigue al mouse sobre la hoja — ideal para PDF escaneados con letra chica. Es transparente al mouse: se puede escribir, subrayar o resaltar con la lupa activa (la cruz del centro marca dónde está el cursor). El aumento se recuerda entre sesiones |
 
 **Nota:** los trazos del lápiz y las páginas de PDF importadas se
 exportan al PDF pero no al DOCX (limitación de python-docx; el programa
@@ -93,6 +94,7 @@ herramientas/      Una herramienta por módulo (agregar acá las nuevas)
   formas.py        Formas flotantes (rectángulo/triángulo/flecha/línea)
   hoja.py          Tipos de hoja (rayada/cuadriculada/margen de cuaderno)
   lapiz.py         Modelo de trazos a mano alzada (el editor los pinta)
+  lupa.py          Lupa de aumento que sigue al mouse (la mueve la ventana)
   resaltador.py    Fondo de color en la selección
 exportadores/      Un formato por módulo
   base.py          Interfaz común

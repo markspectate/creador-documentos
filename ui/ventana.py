@@ -37,6 +37,7 @@ from herramientas import resaltador
 from herramientas.lapiz import (
     COLORES_LAPIZ, COLORES_RESALTADOR, GROSOR_LAPIZ, GROSOR_RESALTADOR,
 )
+from herramientas.lupa import FACTOR_POR_DEFECTO, FACTORES, Lupa
 from ui.dialogos import DialogoCodigo, DialogoFormula, DialogoImagen
 from ui.paleta import PaletaFlotante
 
@@ -108,6 +109,13 @@ class VentanaPrincipal(QMainWindow):
         columna_central.addWidget(self.barra_busqueda)
         columna_central.addWidget(self.pila_central)
         self.setCentralWidget(central)
+
+        # Lupa de aumento: el eventFilter de las hojas la mueve. Se crea
+        # antes que la barra porque el menú del 🔍 lee su factor.
+        self.lupa = Lupa(self)
+        factor_guardado = self.preferencias.get("lupa_factor", FACTOR_POR_DEFECTO)
+        if factor_guardado in FACTORES:
+            self.lupa.factor = factor_guardado
 
         self._crear_menu()
         self._crear_barra()
@@ -288,6 +296,9 @@ class VentanaPrincipal(QMainWindow):
         pagina.usar_pagina_negra(self.accion_fondo.isChecked())
         pagina.activar_lapiz(self.boton_lapiz.isChecked())
         pagina.installEventFilter(self)
+        # Los movimientos del mouse llegan al viewport, no al QTextEdit:
+        # la lupa los sigue desde ahí.
+        pagina.viewport().installEventFilter(self)
 
         pagina.imagen_doble_clic.connect(self._imagen_doble_clic)
         pagina.forma_texto_doble_clic.connect(self._editar_forma_texto)
@@ -309,6 +320,7 @@ class VentanaPrincipal(QMainWindow):
         return pagina
 
     def _vaciar_paginas(self) -> None:
+        self.lupa.soltar()  # que no siga apuntando a una hoja destruida
         for pagina in self.paginas:
             self.grilla.removeWidget(pagina)
             pagina.deleteLater()
@@ -402,6 +414,7 @@ class VentanaPrincipal(QMainWindow):
                 self._copiar_hoja(pagina, nueva)
                 self.paginas.insert(indice + 1, self.paginas.pop())
             elif accion == "eliminar":
+                self.lupa.soltar()
                 self.grilla.removeWidget(pagina)
                 self.paginas.remove(pagina)
                 if self._editor_con_foco is pagina:
@@ -435,6 +448,20 @@ class VentanaPrincipal(QMainWindow):
                 and evento.key() == Qt.Key.Key_Escape):
             self._ocultar_busqueda()
             return True
+        # La lupa sigue al mouse sobre cualquier hoja (y se esconde al
+        # salir de ella). Los eventos no se consumen: la hoja los recibe
+        # igual, así se puede dibujar con la lupa activa.
+        if (evento.type() == QEvent.Type.MouseMove
+                and self.boton_lupa.isChecked()
+                and objeto.parent() in self.paginas):
+            self.lupa.seguir(
+                objeto.parent(), evento.position().toPoint(),
+                self.mapFromGlobal(evento.globalPosition().toPoint()),
+            )
+        elif (evento.type() == QEvent.Type.Leave
+                and not self.lupa.isHidden()
+                and objeto.parent() in self.paginas):
+            self.lupa.soltar()
         return super().eventFilter(objeto, evento)
 
     def _editor_activo(self) -> EditorTexto:
@@ -753,6 +780,31 @@ class VentanaPrincipal(QMainWindow):
             accion_lapiz, barra.addSeparator(),
         ])
 
+        # --- Lupa -----------------------------------------------------------
+        self.boton_lupa = QToolButton()
+        self.boton_lupa.setText("🔍")
+        self.boton_lupa.setToolTip(
+            "Lupa: ventanita de aumento que sigue al mouse sobre la hoja "
+            "(ideal para PDF escaneados con letra chica). Se puede escribir "
+            "y subrayar con la lupa activa; la flecha elige el aumento."
+        )
+        self.boton_lupa.setCheckable(True)
+        self.boton_lupa.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        self.boton_lupa.toggled.connect(self._alternar_lupa)
+        menu_lupa = QMenu(self.boton_lupa)
+        grupo_factor = QActionGroup(self)
+        for factor in FACTORES:
+            a = menu_lupa.addAction(f"{factor}× de aumento")
+            a.setCheckable(True)
+            a.setChecked(factor == self.lupa.factor)
+            a.triggered.connect(lambda _, f=factor: self._factor_lupa(f))
+            grupo_factor.addAction(a)
+        self.boton_lupa.setMenu(menu_lupa)
+        accion_lupa = barra.addWidget(self.boton_lupa)
+        self.secciones_barra["lupa"] = ("Lupa", [
+            accion_lupa, barra.addSeparator(),
+        ])
+
         # --- Tipo de hoja ---------------------------------------------------
         boton_hoja = QToolButton()
         boton_hoja.setText("▤")
@@ -883,6 +935,21 @@ class VentanaPrincipal(QMainWindow):
         for pagina in self.paginas:
             pagina.trazos.color = color
             pagina.trazos.grosor = grosor
+
+    def _alternar_lupa(self, activa: bool) -> None:
+        if not activa:
+            self.lupa.soltar()
+        else:
+            self.statusBar().showMessage(
+                "Lupa activa: pasá el mouse por la hoja para ampliar esa "
+                "zona (la cruz del centro es el cursor).", 5000
+            )
+
+    def _factor_lupa(self, factor: int) -> None:
+        self.lupa.factor = factor
+        self.lupa.refrescar()
+        self.preferencias["lupa_factor"] = factor
+        preferencias.guardar(self.preferencias)
 
     def _alternar_fondo(self, negra: bool) -> None:
         for pagina in self.paginas:
