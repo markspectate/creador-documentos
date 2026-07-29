@@ -15,7 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtPrintSupport import QPrinter
 
-from core.editor import ANCHO_CONTENIDO, MARGEN_DOCUMENTO
+from core.editor import ANCHO_CONTENIDO, MARGEN_DOCUMENTO, rect_fondo_pdf
 from exportadores.base import Exportador
 from herramientas import hoja as motor_hoja
 from herramientas.formas import dibujar_forma
@@ -64,6 +64,16 @@ class ExportadorPDF(Exportador):
             if numero > 0:
                 impresora.newPage()
             hubo_desborde = hubo_desborde or pagina.desborda()
+
+            # Página de PDF importada de fondo, en el mismo lugar que en
+            # pantalla (rect_fondo_pdf da coords del contenido de la hoja).
+            if pagina.imagen_fondo is not None:
+                painter.save()
+                painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+                painter.scale(escala, escala)
+                painter.drawImage(rect_fondo_pdf(pagina.imagen_fondo),
+                                  pagina.imagen_fondo)
+                painter.restore()
 
             if not hoja.es_lisa():
                 painter.save()

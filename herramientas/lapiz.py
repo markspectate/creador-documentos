@@ -21,6 +21,16 @@ COLORES_LAPIZ = {
 }
 GROSOR_LAPIZ = 2
 
+# Modo resaltador del lápiz: trazo grueso y semitransparente (#AARRGGBB),
+# pensado para marcar sobre una página de PDF importada, aunque sirve
+# igual sobre cualquier hoja. Se serializa como un trazo más.
+COLORES_RESALTADOR = {
+    "Resaltador amarillo": "#66ffee55",
+    "Resaltador verde": "#6644cc66",
+    "Resaltador rosa": "#66ff69c0",
+}
+GROSOR_RESALTADOR = 14
+
 
 @dataclass
 class Trazo:
@@ -42,11 +52,12 @@ class ModeloTrazos:
     def __init__(self, al_cambiar=None):
         self.trazos: list[Trazo] = []
         self.color = COLORES_LAPIZ["Negro"]
+        self.grosor = GROSOR_LAPIZ  # el modo resaltador lo engrosa
         # callback para repintar la vista cuando cambia el modelo
         self._al_cambiar = al_cambiar or (lambda: None)
 
     def nuevo_trazo(self) -> Trazo:
-        trazo = Trazo(color=self.color, grosor=GROSOR_LAPIZ)
+        trazo = Trazo(color=self.color, grosor=self.grosor)
         self.trazos.append(trazo)
         return trazo
 

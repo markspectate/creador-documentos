@@ -198,6 +198,35 @@ def main() -> None:
     assert motor_latex.latex_de_recurso(nombre) == r"\frac{x^2+1}{\sqrt{2\pi}}"
     print("OK  el código LaTeX se recupera para reeditar la fórmula")
 
+    # Abrir PDF para anotar: el PDF recién exportado se reimporta, cada
+    # página queda de fondo, se anota con el resaltador y sobrevive al
+    # guardar/recargar y a la reexportación a PDF.
+    from herramientas.lapiz import COLORES_RESALTADOR, GROSOR_RESALTADOR
+    ventana.abrir_pdf(os.path.join(carpeta, "prueba.pdf"))
+    anotadas = documento.paginas_con_contenido(ventana.paginas)
+    assert len(anotadas) == 2, f"el PDF tenía 2 páginas, se importaron {len(anotadas)}"
+    assert all(p.fondo_pdf for p in anotadas), "alguna hoja quedó sin fondo"
+    assert ventana._modificado(), "el PDF importado debería contar como sin guardar"
+    ventana._color_lapiz(COLORES_RESALTADOR["Resaltador amarillo"],
+                         GROSOR_RESALTADOR)
+    trazo = ventana.paginas[0].trazos.nuevo_trazo()
+    trazo.puntos.extend([(60, 100), (300, 100)])
+    assert trazo.color == "#66ffee55" and trazo.grosor == GROSOR_RESALTADOR
+    ruta_anotado = os.path.join(carpeta, "anotado.cdoc")
+    documento.guardar(ruta_anotado, ventana.paginas, ventana.modelo_hoja)
+    ventana.abrir_archivo(ruta_anotado)
+    assert ventana.paginas[0].fondo_pdf, "se perdió el fondo al recargar"
+    assert ventana.paginas[0].trazos.hay_trazos(), \
+        "se perdió el resaltado al recargar"
+    ruta_pdf_anotado = os.path.join(carpeta, "anotado.pdf")
+    exportador_pdf = next(e for e in EXPORTADORES if e.nombre == "PDF")
+    exportador_pdf.exportar(
+        documento.paginas_con_contenido(ventana.paginas), ruta_pdf_anotado)
+    assert os.path.getsize(ruta_pdf_anotado) > 10_000, \
+        "el PDF anotado quedó demasiado chico: ¿faltan los fondos?"
+    print(f"OK  abrir PDF para anotar: 2 páginas de fondo, resaltado, "
+          f"recarga y reexportación ({ruta_pdf_anotado})")
+
     # Migración v1 -> v2: un .cdoc viejo (hoja continua larga) se reparte
     from core.editor import EditorTexto
     continuo = EditorTexto()

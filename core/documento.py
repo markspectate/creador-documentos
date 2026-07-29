@@ -5,7 +5,8 @@ completo y editable. Es un JSON plano, fácil de versionar y de migrar.
 
 Versión 2 (hojas independientes):
     {"version": 2, "hoja": {...}, "paginas": [
-        {"html": ..., "recursos": {nombre: base64}, "trazos": [...]},
+        {"html": ..., "recursos": {nombre: base64}, "trazos": [...],
+         "formas": [...], "fondo": base64 opcional (página de PDF importada)},
         ...
     ]}
 
@@ -38,10 +39,12 @@ def borrar_recuperacion() -> None:
 
 
 def pagina_vacia(editor) -> bool:
-    """True si la hoja no tiene texto, ni imágenes, ni trazos, ni formas."""
+    """True si la hoja no tiene texto, ni imágenes, ni trazos, ni formas,
+    ni una página de PDF de fondo."""
     return (editor.document().characterCount() <= 1
             and not editor.trazos.hay_trazos()
-            and not editor.formas.hay_formas())
+            and not editor.formas.hay_formas()
+            and editor.fondo_pdf is None)
 
 
 def paginas_con_contenido(paginas: list) -> list:
@@ -57,7 +60,7 @@ def guardar(ruta: str, paginas: list, hoja) -> None:
     datos_paginas = []
     for pagina in paginas_con_contenido(paginas):
         pagina.limpiar_recursos_huerfanos()
-        datos_paginas.append({
+        datos_pagina = {
             "html": pagina.toHtml(),
             "recursos": {
                 nombre: base64.b64encode(contenido).decode()
@@ -65,7 +68,12 @@ def guardar(ruta: str, paginas: list, hoja) -> None:
             },
             "trazos": pagina.trazos.a_lista(),
             "formas": pagina.formas.a_lista(),
-        })
+        }
+        # Página de PDF de fondo: solo si la hay (clave opcional, así los
+        # .cdoc sin PDF quedan idénticos a los de versiones anteriores).
+        if pagina.fondo_pdf is not None:
+            datos_pagina["fondo"] = base64.b64encode(pagina.fondo_pdf).decode()
+        datos_paginas.append(datos_pagina)
     datos = {"version": VERSION, "hoja": hoja.a_dict(), "paginas": datos_paginas}
     with open(ruta, "w", encoding="utf-8") as archivo:
         json.dump(datos, archivo, ensure_ascii=False)
@@ -92,9 +100,12 @@ def cargar(ruta: str) -> dict:
                 },
                 "trazos": p.get("trazos", []),
                 "formas": p.get("formas", []),
+                "fondo": (base64.b64decode(p["fondo"])
+                          if p.get("fondo") else None),
             }
             for p in datos.get("paginas", [])
-        ] or [{"html": "", "recursos": {}, "trazos": [], "formas": []}],
+        ] or [{"html": "", "recursos": {}, "trazos": [], "formas": [],
+               "fondo": None}],
     }
 
 

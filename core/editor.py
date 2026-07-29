@@ -89,6 +89,19 @@ CURSORES_MANIJA = {
 ESQUINAS = ("tl", "tr", "bl", "br")
 
 
+def rect_fondo_pdf(imagen: QImage) -> QRectF:
+    """Rectángulo (en coords del contenido de la hoja: (0,0) = esquina del
+    área útil) donde se dibuja la imagen de fondo de un PDF importado:
+    entra entera, mantiene la proporción y queda centrada horizontalmente,
+    pegada arriba. Lo usan el paintEvent y el exportador PDF, así el fondo
+    cae en el mismo lugar en pantalla y en el archivo."""
+    escala = min(ANCHO_CONTENIDO / imagen.width(),
+                 ALTO_CONTENIDO / imagen.height())
+    ancho = imagen.width() * escala
+    alto = imagen.height() * escala
+    return QRectF((ANCHO_CONTENIDO - ancho) / 2, 0, ancho, alto)
+
+
 class EditorTexto(QTextEdit):
     """Una hoja del cuaderno."""
 
@@ -135,6 +148,11 @@ class EditorTexto(QTextEdit):
 
         # Número de hoja dentro del cuaderno (lo actualiza la ventana)
         self.numero = 1
+
+        # Fondo de la hoja: una página de un PDF importado para anotar
+        # (bytes PNG que van al .cdoc, y su QImage ya decodificada).
+        self.fondo_pdf: bytes | None = None
+        self.imagen_fondo: QImage | None = None
 
         # Formas flotantes (viven en coords de la hoja, como el lápiz)
         self.formas = motor_formas.ModeloFormas()
@@ -186,6 +204,22 @@ class EditorTexto(QTextEdit):
         Es solo visual: no toca el formato del texto ni la exportación."""
         self._pagina_negra = negra
         self.setStyleSheet(ESTILO_PAGINA_NEGRA if negra else ESTILO_PAGINA_BLANCA)
+
+    def fijar_fondo(self, datos: bytes | None) -> None:
+        """Pone (o quita, con None) la página de PDF que hace de fondo."""
+        self.fondo_pdf = datos or None
+        self.imagen_fondo = QImage.fromData(datos) if datos else None
+        self.viewport().update()
+
+    def _pintar_fondo_pdf(self, painter: QPainter) -> None:
+        """Página del PDF importado, debajo del patrón de hoja y del texto."""
+        if self.imagen_fondo is None:
+            return
+        rect = rect_fondo_pdf(self.imagen_fondo).translated(
+            MARGEN_DOCUMENTO, MARGEN_DOCUMENTO
+        )
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        painter.drawImage(rect, self.imagen_fondo)
 
     # ------------------------------------------------------------------
     # Tipo de hoja
@@ -911,6 +945,7 @@ class EditorTexto(QTextEdit):
             evento.rect(),
             QColor(COLOR_FONDO_NEGRO if self._pagina_negra else COLOR_FONDO_BLANCO),
         )
+        self._pintar_fondo_pdf(painter)
         self._pintar_hoja(painter)
         painter.end()
 

@@ -61,12 +61,15 @@ En Windows: `.venv\Scripts\python main.py` (o el `.bat` del paso 6 de la guía).
 | Lápiz | Botón ✏ (alternar); flecha = color, deshacer trazo, borrar todo |
 | Guardar / abrir | Formato propio `.cdoc` (Ctrl+S / Ctrl+O), editable después |
 | Exportar | Archivo → Exportar a PDF / Word |
+| **Anotar un PDF** | Archivo → «Abrir PDF para anotar…» (Ctrl+Shift+O): cada página del PDF queda como fondo de una hoja y encima se puede subrayar y marcar con el lápiz ✏ y su **modo resaltador** (en el menú del lápiz: trazo grueso translúcido amarillo/verde/rosa), agregar formas y flechas △, cuadros de texto y hasta escribir. Se guarda como `.cdoc` (sin pisar el PDF original) y con «Exportar a PDF» sale el PDF ya anotado |
 
-**Nota:** los trazos del lápiz se exportan al PDF pero no al DOCX
-(limitación de python-docx; el programa avisa al exportar).
+**Nota:** los trazos del lápiz y las páginas de PDF importadas se
+exportan al PDF pero no al DOCX (limitación de python-docx; el programa
+avisa al exportar).
 
 **Formato nativo:** `.cdoc` versión 2 (JSON con una entrada por hoja:
-HTML de Qt, imágenes en base64 y trazos del lápiz, más el tipo de hoja).
+HTML de Qt, imágenes en base64, trazos del lápiz, formas y el fondo de
+PDF si la hoja viene de un PDF importado, más el tipo de hoja).
 Los `.cdoc` viejos (versión 1, hoja continua) se migran solos al abrirlos:
 el contenido se reparte en hojas por donde caían los saltos de página.
 
@@ -78,6 +81,7 @@ core/
   editor.py        Una hoja del cuaderno (QTextEdit extendido): imágenes,
                    fórmulas, tipo de hoja, lápiz, desborde
   documento.py     Formato nativo .cdoc v2 (guardar/cargar + migración v1)
+  pdf_importar.py  Render de un PDF a fondos de hoja para anotar (QtPdf)
   preferencias.py  Config de la app (~/.config/creador-documentos/config.json)
   fuentes.py       Fuentes disponibles
 ui/

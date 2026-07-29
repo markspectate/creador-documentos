@@ -83,6 +83,8 @@ class ExportadorDOCX(Exportador):
             avisos.append("los trazos del lápiz")
         if any(p.formas.hay_formas() for p in paginas):
             avisos.append("las formas")
+        if any(p.fondo_pdf is not None for p in paginas):
+            avisos.append("las páginas de PDF importadas")
         if not paginas[0].hoja.es_lisa():
             avisos.append("el tipo de hoja (rayas/cuadrícula/margen)")
         if avisos:

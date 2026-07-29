@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QToolBar, QToolButton, QMenu, QVBoxLayout, QWidget,
 )
 
-from core import documento, fuentes, preferencias
+from core import documento, fuentes, pdf_importar, preferencias
 from core.editor import EditorTexto, PX_POR_MM
 from exportadores import EXPORTADORES
 from exportadores import formulator as puente_formulator
@@ -34,7 +34,9 @@ from formulas import latex as motor_latex
 from herramientas import formas as motor_formas
 from herramientas import hoja as motor_hoja
 from herramientas import resaltador
-from herramientas.lapiz import COLORES_LAPIZ
+from herramientas.lapiz import (
+    COLORES_LAPIZ, COLORES_RESALTADOR, GROSOR_LAPIZ, GROSOR_RESALTADOR,
+)
 from ui.dialogos import DialogoCodigo, DialogoFormula, DialogoImagen
 from ui.paleta import PaletaFlotante
 
@@ -64,6 +66,7 @@ class VentanaPrincipal(QMainWindow):
         self.paginas: list[EditorTexto] = []
         self.modelo_hoja = motor_hoja.ModeloHoja(PX_POR_MM)
         self.color_lapiz = COLORES_LAPIZ["Negro"]
+        self.grosor_lapiz = GROSOR_LAPIZ
         self.color_forma = motor_formas.COLORES_FORMA["Negro"]
         self.columnas = 1
         # setHtml dispara contentsChanged: sin este guardia, la carga de
@@ -280,6 +283,7 @@ class VentanaPrincipal(QMainWindow):
         pagina = EditorTexto()
         pagina.hoja = self.modelo_hoja
         pagina.trazos.color = self.color_lapiz
+        pagina.trazos.grosor = self.grosor_lapiz
         pagina.aplicar_hoja()
         pagina.usar_pagina_negra(self.accion_fondo.isChecked())
         pagina.activar_lapiz(self.boton_lapiz.isChecked())
@@ -419,6 +423,7 @@ class VentanaPrincipal(QMainWindow):
             destino.setHtml(origen.toHtml())
             destino.trazos.cargar_lista(origen.trazos.a_lista())
             destino.formas.cargar_lista(origen.formas.a_lista())
+            destino.fijar_fondo(origen.fondo_pdf)
         finally:
             destino.conversion_inline = True
 
@@ -509,6 +514,8 @@ class VentanaPrincipal(QMainWindow):
 
         accion("&Nuevo", "Ctrl+N", self.nuevo)
         accion("&Abrir…", "Ctrl+O", self.abrir)
+        accion("Abrir &PDF para anotar…", "Ctrl+Shift+O",
+               lambda: self.abrir_pdf())
         accion("&Guardar", "Ctrl+S", self.guardar)
         accion("Guardar &como…", "Ctrl+Shift+S", self.guardar_como)
         menu_archivo.addSeparator()
@@ -711,7 +718,11 @@ class VentanaPrincipal(QMainWindow):
         # --- Lápiz ----------------------------------------------------------
         self.boton_lapiz = QToolButton()
         self.boton_lapiz.setText("✏")
-        self.boton_lapiz.setToolTip("Lápiz: dibujar a mano alzada sobre la hoja")
+        self.boton_lapiz.setToolTip(
+            "Lápiz: dibujar a mano alzada sobre la hoja. En el menú están "
+            "los colores y el modo resaltador (trazo grueso translúcido, "
+            "ideal para marcar un PDF importado)."
+        )
         self.boton_lapiz.setCheckable(True)
         self.boton_lapiz.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
         self.boton_lapiz.toggled.connect(self._alternar_lapiz)
@@ -723,6 +734,14 @@ class VentanaPrincipal(QMainWindow):
             a.setCheckable(True)
             a.setChecked(nombre == "Negro")
             a.triggered.connect(lambda _, c=color: self._color_lapiz(c))
+            grupo_color.addAction(a)
+        menu_lapiz.addSeparator()
+        for nombre, color in COLORES_RESALTADOR.items():
+            a = menu_lapiz.addAction(nombre)
+            a.setCheckable(True)
+            a.triggered.connect(
+                lambda _, c=color: self._color_lapiz(c, GROSOR_RESALTADOR)
+            )
             grupo_color.addAction(a)
         menu_lapiz.addSeparator()
         menu_lapiz.addAction("Deshacer último trazo",
@@ -856,10 +875,14 @@ class VentanaPrincipal(QMainWindow):
         for pagina in self.paginas:
             pagina.activar_lapiz(activo)
 
-    def _color_lapiz(self, color: str) -> None:
+    def _color_lapiz(self, color: str, grosor: int = GROSOR_LAPIZ) -> None:
+        """Color (y grosor: fino = lápiz, grueso = resaltador) para los
+        próximos trazos, en todas las hojas."""
         self.color_lapiz = color
+        self.grosor_lapiz = grosor
         for pagina in self.paginas:
             pagina.trazos.color = color
+            pagina.trazos.grosor = grosor
 
     def _alternar_fondo(self, negra: bool) -> None:
         for pagina in self.paginas:
@@ -1148,6 +1171,7 @@ class VentanaPrincipal(QMainWindow):
                     pagina.setHtml(datos_pagina["html"])
                     pagina.trazos.cargar_lista(datos_pagina["trazos"])
                     pagina.formas.cargar_lista(datos_pagina["formas"])
+                    pagina.fijar_fondo(datos_pagina.get("fondo"))
                 finally:
                     pagina.conversion_inline = True
         finally:
@@ -1158,6 +1182,49 @@ class VentanaPrincipal(QMainWindow):
         self._reordenar_grilla()
         self.ruta_actual = ruta
         self._marcar_guardado()
+
+    def abrir_pdf(self, ruta: str | None = None) -> None:
+        """Importa un PDF: cada página queda como fondo de una hoja, lista
+        para anotar encima (lápiz, resaltador, formas, texto). Se guarda
+        como .cdoc para seguir después, o se exporta a PDF ya anotado."""
+        if not self._confirmar_descarte():
+            return
+        if ruta is None:
+            ruta, _ = QFileDialog.getOpenFileName(
+                self, "Abrir PDF para anotar", os.path.expanduser("~"),
+                "PDF (*.pdf)",
+            )
+            if not ruta:
+                return
+        try:
+            fondos = pdf_importar.importar(ruta)
+        except Exception as error:
+            QMessageBox.critical(self, "Abrir PDF",
+                                 f"No se pudo abrir el PDF:\n{error}")
+            return
+
+        self._vaciar_paginas()
+        self.modelo_hoja.cargar_dict({})
+        self._sincronizar_hoja()
+        self._cargando = True
+        try:
+            for datos in fondos:
+                self._agregar_pagina().fijar_fondo(datos)
+        finally:
+            self._cargando = False
+        self._asegurar_paginas()
+        self._reordenar_grilla()
+        # El cuaderno nuevo (PDF + anotaciones) es un documento propio:
+        # se guarda como .cdoc, no pisa el PDF original.
+        self.ruta_actual = None
+        self.paginas[0].document().setModified(True)
+        self._actualizar_titulo()
+        self.statusBar().showMessage(
+            f"{len(fondos)} página{'s' if len(fondos) != 1 else ''} de "
+            f"{os.path.basename(ruta)}: anotá encima con el lápiz ✏, el "
+            "resaltador (menú del ✏) o las formas △, y exportá a PDF.",
+            10000,
+        )
 
     def guardar(self) -> bool:
         if self.ruta_actual is None:
