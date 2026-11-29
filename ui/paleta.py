@@ -123,7 +123,7 @@ def _catalogo(ventana) -> dict:
     entradas["deshacer"] = ("Deshacer", simple(
         "↶", "Deshacer", lambda: ventana._editor_activo().deshacer()))
     entradas["rehacer"] = ("Rehacer", simple(
-        "↷", "Rehacer", lambda: ventana._editor_activo().redo()))
+        "↷", "Rehacer", lambda: ventana._editor_activo().rehacer()))
     return entradas
 
 

@@ -75,6 +75,14 @@ class ExportadorDOCX(Exportador):
             while bloque.isValid():
                 self._exportar_bloque(docx, pagina, bloque)
                 bloque = bloque.next()
+            # Las imágenes libres (detrás/delante del texto) van en línea
+            # al final de su hoja: python-docx no escribe imágenes flotantes.
+            for imagen in pagina.imagenes_libres.imagenes:
+                datos = pagina.imagen_de_recurso(imagen.nombre)
+                if datos is not None:
+                    docx.add_paragraph().add_run().add_picture(
+                        io.BytesIO(datos),
+                        width=Inches(imagen.ancho / DPI_PANTALLA))
 
         docx.save(ruta)
 
@@ -85,6 +93,9 @@ class ExportadorDOCX(Exportador):
             avisos.append("las formas")
         if any(p.fondo_pdf is not None for p in paginas):
             avisos.append("las páginas de PDF importadas")
+        if any(p.imagenes_libres.hay() for p in paginas):
+            avisos.append("la posición de las imágenes detrás/delante del "
+                          "texto (van en línea al final de su hoja)")
         if not paginas[0].hoja.es_lisa():
             avisos.append("el tipo de hoja (rayas/cuadrícula/margen)")
         if avisos:

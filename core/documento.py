@@ -6,7 +6,8 @@ completo y editable. Es un JSON plano, fácil de versionar y de migrar.
 Versión 2 (hojas independientes):
     {"version": 2, "hoja": {...}, "paginas": [
         {"html": ..., "recursos": {nombre: base64}, "trazos": [...],
-         "formas": [...], "fondo": base64 opcional (página de PDF importada)},
+         "formas": [...], "imagenes": [...],
+         "fondo": base64 opcional (página de PDF importada)},
         ...
     ]}
 
@@ -44,7 +45,8 @@ def pagina_vacia(editor) -> bool:
     return (editor.document().characterCount() <= 1
             and not editor.trazos.hay_trazos()
             and not editor.formas.hay_formas()
-            and editor.fondo_pdf is None)
+            and editor.fondo_pdf is None
+            and not editor.imagenes_libres.hay())
 
 
 def paginas_con_contenido(paginas: list) -> list:
@@ -68,6 +70,7 @@ def guardar(ruta: str, paginas: list, hoja) -> None:
             },
             "trazos": pagina.trazos.a_lista(),
             "formas": pagina.formas.a_lista(),
+            "imagenes": pagina.imagenes_libres.a_lista(),
         }
         # Página de PDF de fondo: solo si la hay (clave opcional, así los
         # .cdoc sin PDF quedan idénticos a los de versiones anteriores).
@@ -100,12 +103,13 @@ def cargar(ruta: str) -> dict:
                 },
                 "trazos": p.get("trazos", []),
                 "formas": p.get("formas", []),
+                "imagenes": p.get("imagenes", []),
                 "fondo": (base64.b64decode(p["fondo"])
                           if p.get("fondo") else None),
             }
             for p in datos.get("paginas", [])
         ] or [{"html": "", "recursos": {}, "trazos": [], "formas": [],
-               "fondo": None}],
+               "imagenes": [], "fondo": None}],
     }
 
 
@@ -152,6 +156,7 @@ def _migrar_v1(datos: dict) -> dict:
             "recursos": {n: d for n, d in recursos.items() if n in html},
             "trazos": [],
             "formas": [],  # la v1 no tenía formas
+            "imagenes": [],  # ni imágenes libres
         })
 
     # Cada trazo va a la hoja donde empieza, en coordenadas de esa hoja.

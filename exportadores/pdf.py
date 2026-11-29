@@ -18,6 +18,7 @@ from PySide6.QtPrintSupport import QPrinter
 from core.editor import ANCHO_CONTENIDO, MARGEN_DOCUMENTO, rect_fondo_pdf
 from exportadores.base import Exportador
 from herramientas import hoja as motor_hoja
+from herramientas import imagenes as motor_imagenes
 from herramientas.formas import dibujar_forma
 from herramientas.lapiz import dibujar_trazo
 
@@ -86,10 +87,16 @@ class ExportadorPDF(Exportador):
                 )
                 painter.restore()
 
+            # Imágenes detrás del texto (en coords del editor, como el lápiz).
+            imagenes_libres = pagina.imagenes_libres
+            if imagenes_libres.capa(False):
+                self._dibujar_libres(painter, pagina, False, escala, ancho_dev, alto_dev)
+
             # clone() no copia los recursos agregados con addResource, así
             # que las imágenes hay que volver a registrarlas en la copia.
+            usados = pagina.recursos_usados()
             documento = pagina.document().clone()
-            for nombre, datos in pagina.recursos.items():
+            for nombre, datos in usados.items():
                 documento.addResource(
                     QTextDocument.ResourceType.ImageResource,
                     QUrl(nombre),
@@ -107,6 +114,9 @@ class ExportadorPDF(Exportador):
             raiz.setFrameFormat(formato_raiz)
             documento.setDocumentMargin(0)
             documento.documentLayout().setPaintDevice(impresora)
+            # Mismo dibujante que en pantalla (aire alrededor de las
+            # imágenes con texto alrededor).
+            motor_imagenes.instalar_manejador(documento)
             documento.setPageSize(QSizeF(ancho_dev - sangria_dev, alto_dev))
 
             painter.save()
@@ -120,6 +130,9 @@ class ExportadorPDF(Exportador):
             contexto.clip = rect
             documento.documentLayout().draw(painter, contexto)
             painter.restore()
+
+            if imagenes_libres.capa(True):
+                self._dibujar_libres(painter, pagina, True, escala, ancho_dev, alto_dev)
 
             if pagina.trazos.trazos or pagina.formas.formas:
                 painter.save()
@@ -139,3 +152,17 @@ class ExportadorPDF(Exportador):
             return ("Alguna hoja tiene contenido que no entra (triángulo "
                     "rojo): lo que desborda no sale en el PDF.")
         return None
+
+    @staticmethod
+    def _dibujar_libres(painter, pagina, delante: bool, escala: float,
+                        ancho_dev: float, alto_dev: float) -> None:
+        painter.save()
+        painter.setClipRect(QRectF(0, 0, ancho_dev, alto_dev))
+        painter.scale(escala, escala)
+        painter.translate(-MARGEN_DOCUMENTO, -MARGEN_DOCUMENTO)
+        for imagen in pagina.imagenes_libres.capa(delante):
+            datos = pagina.imagen_de_recurso(imagen.nombre)
+            motor_imagenes.dibujar_imagen(
+                painter, imagen.rect(),
+                motor_imagenes.a_qimage(datos) if datos else None, imagen.nombre)
+        painter.restore()

@@ -1,52 +1,58 @@
 """Editor de una hoja del cuaderno.
 
-Cada EditorTexto es UNA hoja A4 independiente, de tamaño fijo y sin scroll
-propio: la ventana las apila en una grilla (1 o 2 columnas) dentro de un
-QScrollArea. El texto no fluye de una hoja a otra; cuando lo tipeado ya no
-entra, el editor lo rechaza y emite `continuar_en_siguiente` para que la
-ventana siga escribiendo en la hoja siguiente.
+Cada EditorTexto es UNA hoja A4 de tamaño fijo y sin scroll propio: la
+ventana las apila en una grilla (1 o 2 columnas) dentro de un QScrollArea.
 
-Subclase de QTextEdit que agrega:
-- Pegado de imágenes desde el portapapeles (Ctrl+V) y arrastre de archivos.
-- Registro de recursos de imagen (necesario para guardar/exportar).
-- Selección de imágenes con un clic: aparece un marco con manijas para
-  redimensionar arrastrando (las esquinas mantienen la proporción, los
-  bordes estiran libre). La imagen seleccionada se puede mover arrastrando
-  o borrar con Supr. El doble clic abre el diálogo de tamaño exacto (o el
-  editor de fórmula si es una fórmula).
-- Pintado de los trazos del lápiz y captura del mouse cuando está activo.
-- Fondo de página conmutable entre blanco y negro (solo en pantalla; la
-  exportación siempre sale texto negro sobre fondo blanco).
-- Tipo de hoja (herramientas/hoja.py): rayada/cuadriculada y margen de
-  cuaderno con sangría arrastrable; el patrón se pinta detrás del texto
-  y también sale en el PDF.
-- Aviso de desborde: si el contenido supera el alto de la hoja por un
-  cambio de formato (agrandar la letra, estirar una imagen), se marca
-  con un triángulo rojo abajo a la derecha; lo que no entra no sale en
-  el PDF.
+Desborde: cuando lo que se escribe, pega o inserta no entra en la hoja,
+lo que sobra (desde la primera línea que cruza el borde inferior hasta el
+final) se corta y se emite con `desborde`; la ventana lo pone al principio
+de la hoja siguiente (que a su vez desborda en cascada si hace falta). El
+corte va dentro del mismo paso de deshacer que la edición que lo provocó,
+y la ventana agrupa los pasos de todas las hojas tocadas para que un solo
+Ctrl+Z deshaga la operación completa.
+
+Imágenes (herramientas/imagenes.py), con la versatilidad de Docs/Word:
+- Un clic selecciona: marco con 8 manijas y una barrita flotante con el
+  modo de ajuste (en línea, texto alrededor izq./der., detrás o delante
+  del texto), alineación, rotar, tamaño original, tamaño exacto y borrar.
+  Lo mismo está en el menú del clic derecho.
+- Arrastrar la imagen la mueve: en línea, a otra posición del texto (una
+  rayita azul marca dónde cae); con texto alrededor, se re-ancla en la
+  línea donde se suelta y flota del lado más cercano; libre (detrás o
+  delante), a cualquier punto de la hoja.
+- Manijas: las esquinas mantienen la proporción (Shift = libre), los
+  bordes estiran. Vista previa real con la medida en cm.
+- Todo pasa por la pila de deshacer de la hoja. Las imágenes libres no son
+  texto: cada cambio suyo deja una marca invisible en el documento (un
+  cambio de formato del marco raíz) y se recuerdan las fotos antes/después
+  del modelo para restaurarlas al deshacer/rehacer.
+
+Además: fórmulas {{...}} y cercos de código, lápiz, formas flotantes, tipo
+de hoja (rayada/cuadriculada/margen de cuaderno), fondo blanco/negro y
+aviso de desborde (triángulo rojo) para lo que no se puede partir (una
+imagen más alta que la hoja).
 
 El ancho y alto del contenido son fijos (ANCHO_CONTENIDO × ALTO_CONTENIDO)
 para que coincidan con el área útil de una hoja A4 con márgenes de 2,5 cm;
-así cada hoja en pantalla se corresponde con una página del PDF exportado,
-incluidos los trazos del lápiz.
+así cada hoja en pantalla se corresponde con una página del PDF exportado.
 """
 
 import uuid
 
-from PySide6.QtCore import (
-    QBuffer, QIODevice, QPoint, QPointF, QRect, QRectF, Qt, QUrl, Signal,
-)
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QColor, QImage, QKeySequence, QPainter, QPen, QPolygonF, QTextCursor,
-    QTextDocument, QTextImageFormat,
+    QTextDocument, QTextFormat, QTextImageFormat,
 )
-from PySide6.QtWidgets import QTextEdit
+from PySide6.QtWidgets import QApplication, QMenu, QTextEdit
 
 from core import fuentes
 from formulas import latex as motor_latex
 from herramientas import codigo as motor_codigo
 from herramientas import formas as motor_formas
 from herramientas import hoja as motor_hoja
+from herramientas import imagenes as motor_imagenes
+from herramientas.barra_imagen import AYUDAS as AYUDAS_IMAGEN, BarraImagen
 from herramientas.lapiz import ModeloTrazos, cursor_lapiz, dibujar_trazo
 
 # A4 a 96 dpi: 794 px de ancho; márgenes de 2,5 cm ≈ 94 px por lado.
@@ -75,10 +81,11 @@ ESTILO_PAGINA_NEGRA = "QTextEdit { background: transparent; color: #ffffff; }"
 COLOR_FONDO_BLANCO = "#ffffff"
 COLOR_FONDO_NEGRO = "#000000"
 
-# Manijas de redimensión de imágenes
+# Selección / redimensión de imágenes
 TAMANO_MANIJA = 9          # lado del cuadradito, en px
 TAMANO_MINIMO_IMAGEN = 20  # ancho/alto mínimo al redimensionar
 COLOR_MARCO = "#1a73e8"
+UMBRAL_ARRASTRE = 4        # px que hay que mover el mouse para arrastrar
 
 CURSORES_MANIJA = {
     "tl": Qt.CursorShape.SizeFDiagCursor, "br": Qt.CursorShape.SizeFDiagCursor,
@@ -87,6 +94,22 @@ CURSORES_MANIJA = {
     "t": Qt.CursorShape.SizeVerCursor, "b": Qt.CursorShape.SizeVerCursor,
 }
 ESQUINAS = ("tl", "tr", "bl", "br")
+
+# Propiedad del marco raíz que se toca para dejar un paso de deshacer
+# cuando cambian las imágenes libres (no afecta el dibujo ni el HTML).
+PROPIEDAD_MARCA = QTextFormat.Property.UserProperty + 7
+
+ALINEACIONES_IMAGEN = {
+    "alinear_izquierda": Qt.AlignmentFlag.AlignLeft,
+    "alinear_centro": Qt.AlignmentFlag.AlignHCenter,
+    "alinear_derecha": Qt.AlignmentFlag.AlignRight,
+}
+
+# Recursos de imagen de todas las hojas (nombre -> PNG). Cada hoja tiene
+# su propio documento, pero una imagen puede pasar de una a otra (desborde,
+# cortar y pegar, arrastrar): con este registro la hoja que la recibe la
+# encuentra igual (ver loadResource).
+_RECURSOS_GLOBALES: dict[str, bytes] = {}
 
 
 def rect_fondo_pdf(imagen: QImage) -> QRectF:
@@ -106,10 +129,11 @@ class EditorTexto(QTextEdit):
     """Una hoja del cuaderno."""
 
     imagen_doble_clic = Signal(int, QTextImageFormat)  # posición tras la imagen, formato
-    # lo tipeado no entró en la hoja: seguir en la siguiente con este texto
-    continuar_en_siguiente = Signal(str)
-    # un pegado/imagen no entra en la hoja (se rechazó entero)
-    contenido_no_cabe = Signal()
+    # pedido de tamaño exacto para la imagen seleccionada (barrita / libre)
+    pedir_tamano_imagen = Signal()
+    # lo que no entró en la hoja: ((fragmento, formato de bloque, formato
+    # de carácter), posición del cursor dentro del fragmento o -1)
+    desborde = Signal(object, int)
     # se soltó la línea de margen: las demás hojas deben reacomodarse
     sangria_cambiada = Signal()
     # clic derecho > gestión de hojas: "antes"|"despues"|"duplicar"|"eliminar"
@@ -124,16 +148,44 @@ class EditorTexto(QTextEdit):
         self.trazos = ModeloTrazos(al_cambiar=lambda: self.viewport().update())
         self._lapiz_activo = False
         self._trazo_en_curso = None
-        # posición del carácter de la imagen seleccionada (las manijas se
-        # dibujan mientras esté seleccionada), o None
-        self._imagen_seleccionada: int | None = None
-        # estado del arrastre de una manija: dict con manija, rect inicial,
-        # proporción y tamaño tentativo, o None
-        self._redimension: dict | None = None
+
+        # Imágenes: dibujante propio (nítido) e imágenes libres
+        motor_imagenes.instalar_manejador(self.document())
+        self.imagenes_libres = motor_imagenes.ModeloImagenesLibres()
+        # imagen seleccionada: {"tipo": "texto", "pos": int} o
+        # {"tipo": "libre", "img": ImagenLibre}, o None
+        self._sel: dict | None = None
+        self._presion: dict | None = None      # clic sobre imagen, sin mover aún
+        self._arrastre_img: dict | None = None  # arrastre de imagen en curso
+        self._redimension: dict | None = None   # arrastre de manija en curso
+        self.barra_imagen = BarraImagen(self.viewport())
+        self.barra_imagen.accion.connect(self._accion_barra)
+        self._timer_barra = QTimer(self, singleShot=True, interval=0)
+        self._timer_barra.timeout.connect(self._actualizar_barra_imagen)
+
+        # Deshacer de las imágenes libres: paso de deshacer -> (antes, después)
+        self._efectos: dict[int, tuple[list, list]] = {}
+        self._marca = 0
+        self.document().undoCommandAdded.connect(self._purgar_efectos)
+        # La ventana engancha acá el deshacer agrupado entre hojas.
+        self.deshacer_grupo = None
+
+        # Desborde hacia la hoja siguiente: solo cuando la ventana lo
+        # atiende (un editor suelto, como el de la migración, no corta).
+        self.flujo_activo = False
+        self._timer_desborde = QTimer(self, singleShot=True, interval=0)
+        self._timer_desborde.timeout.connect(self._revisar_desborde)
+        # Agrupado de lo tipeado en un solo paso de deshacer.
+        self._corrida: tuple[int, int] | None = None
+        self._en_tecla = False
+        self._conversion_pendiente = False
 
         self.setAcceptRichText(True)
         self.setLineWrapMode(QTextEdit.LineWrapMode.FixedPixelWidth)
-        self.setLineWrapColumnOrWidth(ANCHO_CONTENIDO)
+        # El ancho de envoltura incluye los márgenes del documento: así el
+        # renglón mide ANCHO_CONTENIDO, igual que en el PDF.
+        self.setFrameShape(QTextEdit.Shape.NoFrame)
+        self.setLineWrapColumnOrWidth(ANCHO_PAGINA)
         self.document().setDocumentMargin(MARGEN_DOCUMENTO)
         # Una hoja exacta, sin scroll propio: scrollea la ventana.
         self.setFixedSize(ANCHO_PAGINA, ALTO_PAGINA)
@@ -162,11 +214,9 @@ class EditorTexto(QTextEdit):
 
         # Saltos de página: (revisión del documento, posiciones y en el doc)
         self._saltos_cache: tuple[int, list[float]] = (-1, [])
-        # Al editar, los saltos se mueven: hay que repintar todo el viewport,
-        # no solo la región que Qt considera cambiada.
-        self.document().contentsChanged.connect(
-            lambda: self.viewport().update()
-        )
+        # Al editar, los saltos y las imágenes se mueven: hay que repintar
+        # todo el viewport y reubicar la barrita de la imagen.
+        self.document().contentsChanged.connect(self._contenido_cambio)
 
         fuente = self.font()
         fuente.setFamily(fuentes.FUENTE_POR_DEFECTO)
@@ -194,6 +244,11 @@ class EditorTexto(QTextEdit):
         # cada hoja en blanco que el cuaderno agrega solo (al scrollear o
         # al llenarse la anterior) marcaría cambios sin guardar.
         self.document().setModified(False)
+
+    def _contenido_cambio(self) -> None:
+        self.viewport().update()
+        if self._sel is not None:
+            self._timer_barra.start()
 
     # ------------------------------------------------------------------
     # Apariencia
@@ -349,18 +404,187 @@ class EditorTexto(QTextEdit):
                 painter.drawRect(QRectF(centro.x() - m / 2,
                                         centro.y() - m / 2, m, m))
 
+
     # ------------------------------------------------------------------
-    # Desborde y paginado auxiliar
+    # Desborde: lo que no entra pasa a la hoja siguiente
     # ------------------------------------------------------------------
+
+    def _limite_inferior(self) -> float:
+        """y (coords del documento) del borde inferior del área útil."""
+        return MARGEN_DOCUMENTO + ALTO_CONTENIDO + 0.5
+
+    def _inicio_de_linea(self, posicion: int) -> int:
+        bloque = self.document().findBlock(posicion)
+        layout = bloque.layout()
+        if layout is None or layout.lineCount() == 0:
+            return bloque.position()
+        linea = layout.lineForTextPosition(posicion - bloque.position())
+        if not linea.isValid():
+            return bloque.position()
+        return bloque.position() + linea.textStart()
+
+    def _corte_bruto(self) -> int | None:
+        """Posición donde empieza lo que no entra en la hoja: el inicio de
+        la primera línea que cruza el borde inferior, o de la línea donde
+        está anclada una imagen con texto alrededor que lo cruza. None si
+        todo entra. (Los márgenes de párrafo sobrantes no cuentan.)"""
+        documento = self.document()
+        layout_doc = documento.documentLayout()
+        limite = self._limite_inferior()
+        candidatos = []
+        bloque = documento.firstBlock()
+        while bloque.isValid() and not candidatos:
+            layout = bloque.layout()
+            if layout is not None and layout.lineCount():
+                y_bloque = layout_doc.blockBoundingRect(bloque).y()
+                for i in range(layout.lineCount()):
+                    linea = layout.lineAt(i)
+                    if y_bloque + linea.y() + linea.height() > limite:
+                        candidatos.append(bloque.position() + linea.textStart())
+                        break
+            bloque = bloque.next()
+        for posicion, formato in self._imagenes_texto():
+            if motor_imagenes.posicion_flotante(documento, formato) is None:
+                continue
+            marco = motor_imagenes.marco_de(documento, formato)
+            if layout_doc.frameBoundingRect(marco).bottom() > limite:
+                candidatos.append(self._inicio_de_linea(posicion))
+        return min(candidatos) if candidatos else None
+
+    def _posicion_corte(self) -> int | None:
+        corte = self._corte_bruto()
+        if corte is None or corte > 0:
+            return corte
+        # Lo primero de la hoja ya no entra solo (una imagen más alta que
+        # la hoja): queda acá con el triángulo y lo demás pasa a la otra.
+        documento = self.document()
+        primero = documento.firstBlock()
+        layout = primero.layout()
+        if layout is not None and layout.lineCount() > 1:
+            return primero.position() + layout.lineAt(1).textStart()
+        siguiente = primero.next()
+        return siguiente.position() if siguiente.isValid() else None
 
     def desborda(self) -> bool:
-        """True si el contenido supera el alto de la hoja (puede pasar por
-        cambios de formato: agrandar la letra, estirar una imagen)."""
-        return self.document().size().height() > ALTO_CONTENIDO + 2 * MARGEN_DOCUMENTO + 1
+        """True si hay contenido que no entra en la hoja."""
+        return self._corte_bruto() is not None
+
+    def _reflujar_al_terminar(self, seguir_caret: bool) -> None:
+        """Después de una edición propia (su bloque de edición ya cerrado,
+        así Qt re-diagramó): si algo no entra, el corte se suma a ese
+        mismo paso de deshacer."""
+        if not self.flujo_activo or self._corte_bruto() is None:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.joinPreviousEditBlock()
+        try:
+            self._reflujar(seguir_caret)
+        finally:
+            cursor.endEditBlock()
+        self._corrida = None
+
+    def _reflujar(self, seguir_caret: bool) -> bool:
+        """Corta lo que no entra y lo emite con `desborde`. El layout tiene
+        que estar al día (no llamarlo con un bloque de edición abierto que
+        tenga cambios; ver _reflujar_al_terminar)."""
+        if not self.flujo_activo:
+            return False
+        corte = self._posicion_corte()
+        if corte is None:
+            return False
+        documento = self.document()
+        fin = documento.characterCount() - 1
+        bloque = documento.findBlock(corte)
+        en_inicio_de_bloque = bloque.position() == corte
+        if corte >= fin and not en_inicio_de_bloque:
+            return False
+
+        cursor = QTextCursor(documento)
+        cursor.setPosition(corte)
+        cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+        paquete = (cursor.selection(), bloque.blockFormat(), bloque.charFormat())
+
+        caret = self.textCursor().position()
+        desplazamiento = caret - corte if seguir_caret and caret >= corte else -1
+
+        # Si el corte cae al principio de un párrafo, también se va el
+        # salto de párrafo anterior (la hoja termina limpia).
+        inicio = corte - 1 if en_inicio_de_bloque and corte > 0 else corte
+        cursor.setPosition(inicio)
+        cursor.setPosition(fin, QTextCursor.MoveMode.KeepAnchor)
+        cursor.removeSelectedText()
+        if self._sel is not None and self._sel["tipo"] == "texto" \
+                and self._sel["pos"] >= inicio:
+            self._deseleccionar()
+        self.desborde.emit(paquete, desplazamiento)
+        return True
+
+    def recibir_al_principio(self, paquete, desplazamiento: int) -> None:
+        """Pone lo que desbordó de la hoja anterior al principio de esta
+        (y desborda a su vez si ahora no entra). Con desplazamiento >= 0
+        el cursor sigue escribiendo acá."""
+        fragmento, formato_bloque, formato_caracter = paquete
+        self._adoptar_recursos(fragmento.toHtml())
+        documento = self.document()
+        cursor = QTextCursor(documento)
+        cursor.beginEditBlock()
+        try:
+            vacia = documento.characterCount() <= 1
+            cursor.setPosition(0)
+            if not vacia:
+                cursor.insertBlock()
+                cursor.setPosition(0)
+            cursor.setBlockFormat(formato_bloque)
+            cursor.setBlockCharFormat(formato_caracter)
+            if not fragmento.isEmpty():
+                cursor.insertFragment(fragmento)
+            fin = cursor.position()
+        finally:
+            cursor.endEditBlock()
+        if desplazamiento >= 0:
+            caret = QTextCursor(documento)
+            caret.setPosition(min(desplazamiento, fin))
+            self.setTextCursor(caret)
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=desplazamiento >= 0)
+
+    def programar_revision(self) -> None:
+        """Revisión diferida del desborde (cambios de formato, fórmulas,
+        etc.): las ediciones propias del editor ya cortan en el momento."""
+        if self.flujo_activo:
+            self._timer_desborde.start()
+
+    def _revisar_desborde(self) -> None:
+        documento = self.document()
+        # Recién deshecho: se respeta el estado restaurado tal cual.
+        if documento.availableRedoSteps() > 0 or self._corte_bruto() is None:
+            return
+        cursor = QTextCursor(documento)
+        cursor.beginEditBlock()
+        try:
+            self._reflujar(seguir_caret=self.hasFocus())
+        finally:
+            cursor.endEditBlock()
+        self._corrida = None
 
     def contextMenuEvent(self, evento) -> None:
-        """Menú estándar de edición + gestión de hojas del cuaderno."""
-        menu = self.createStandardContextMenu(evento.pos())
+        """Menú de imagen (si el clic cae en una) o de edición, más la
+        gestión de hojas del cuaderno."""
+        golpe = self._imagen_en(QPointF(evento.pos()))
+        if golpe is not None:
+            self._seleccionar(golpe)
+            menu = self._menu_imagen()
+        else:
+            menu = self.createStandardContextMenu(evento.pos())
+            # Deshacer/rehacer del menú estándar pasan por los propios
+            # (agrupado entre hojas e imágenes libres).
+            for accion in menu.actions():
+                if accion.objectName() == "edit-undo":
+                    accion.triggered.disconnect()
+                    accion.triggered.connect(self.deshacer)
+                elif accion.objectName() == "edit-redo":
+                    accion.triggered.disconnect()
+                    accion.triggered.connect(self.rehacer)
         menu.addSeparator()
         menu.addAction("Insertar hoja antes",
                        lambda: self.gestionar_hoja.emit("antes"))
@@ -387,8 +611,8 @@ class EditorTexto(QTextEdit):
         )
 
     def _pintar_aviso_desborde(self, painter: QPainter) -> None:
-        """Triángulo rojo abajo a la derecha cuando el contenido no entra
-        en la hoja (lo que no entra no sale en el PDF)."""
+        """Triángulo rojo abajo a la derecha cuando hay contenido que no
+        entra y no se puede partir (lo que no entra no sale en el PDF)."""
         if not self.desborda():
             return
         ancho = self.viewport().width()
@@ -446,69 +670,110 @@ class EditorTexto(QTextEdit):
         self._saltos_cache = (revision, saltos)
         return saltos
 
+
     # ------------------------------------------------------------------
-    # Imágenes
+    # Recursos de imagen
     # ------------------------------------------------------------------
-
-    def insertar_imagen(self, imagen: QImage, nombre: str | None = None) -> str:
-        """Inserta una imagen en la posición del cursor y la registra como
-        recurso del documento. Devuelve el nombre del recurso."""
-        if imagen.isNull():
-            raise ValueError("La imagen está vacía o no se pudo leer.")
-
-        if nombre is None:
-            nombre = f"img://{uuid.uuid4().hex}.png"
-
-        buffer = QBuffer()
-        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-        imagen.save(buffer, "PNG")
-        datos = bytes(buffer.data())
-        buffer.close()
-
-        self.registrar_recurso(nombre, datos)
-
-        formato = QTextImageFormat()
-        formato.setName(nombre)
-        ancho, alto = imagen.width(), imagen.height()
-        disponible = ANCHO_CONTENIDO - (
-            self.hoja.sangria if self.hoja.margen_cuaderno else 0
-        )
-        if ancho > disponible:
-            alto = int(alto * disponible / ancho)
-            ancho = int(disponible)
-        if alto > ALTO_CONTENIDO - 20:  # más alta que la hoja: se achica
-            ancho = int(ancho * (ALTO_CONTENIDO - 20) / alto)
-            alto = int(ALTO_CONTENIDO - 20)
-        formato.setWidth(ancho)
-        formato.setHeight(alto)
-        desbordaba = self.desborda()
-        self.textCursor().insertImage(formato)
-        if not desbordaba and self.desborda():
-            self.undo()
-            self.contenido_no_cabe.emit()
-        return nombre
 
     def registrar_recurso(self, nombre: str, datos: bytes) -> None:
         """Asocia bytes PNG a un nombre de recurso del documento."""
         imagen = QImage.fromData(datos)
         self.recursos[nombre] = datos
+        _RECURSOS_GLOBALES[nombre] = datos
         self.document().addResource(
             QTextDocument.ResourceType.ImageResource, QUrl(nombre), imagen
         )
 
     def imagen_de_recurso(self, nombre: str) -> bytes | None:
-        return self.recursos.get(nombre)
+        datos = self.recursos.get(nombre)
+        return datos if datos is not None else _RECURSOS_GLOBALES.get(nombre)
+
+    def loadResource(self, tipo, nombre):
+        """Una imagen que llegó de otra hoja (pegada, desbordada): se toma
+        del registro global y queda registrada en esta."""
+        clave = nombre.toString()
+        if (tipo == QTextDocument.ResourceType.ImageResource
+                and clave not in self.recursos and clave in _RECURSOS_GLOBALES):
+            datos = _RECURSOS_GLOBALES[clave]
+            self.recursos[clave] = datos
+            return QImage.fromData(datos)
+        return super().loadResource(tipo, nombre)
+
+    def _adoptar_recursos(self, html: str | None = None) -> None:
+        """Registra en esta hoja las imágenes de otras hojas que aparecen
+        en `html` (por defecto, el de esta hoja)."""
+        if html is None:
+            html = self.toHtml()
+        for nombre, datos in list(_RECURSOS_GLOBALES.items()):
+            if nombre not in self.recursos and nombre in html:
+                self.registrar_recurso(nombre, datos)
+
+    def recursos_usados(self) -> dict[str, bytes]:
+        """Imágenes que la hoja usa de verdad (texto + imágenes libres)."""
+        html = self.toHtml()
+        usados = {}
+        for nombre in set(self.recursos) | set(_RECURSOS_GLOBALES):
+            if nombre in html or nombre in self.imagenes_libres.nombres():
+                datos = self.imagen_de_recurso(nombre)
+                if datos is not None:
+                    usados[nombre] = datos
+        return usados
 
     def limpiar_recursos_huerfanos(self) -> None:
-        """Elimina del registro las imágenes que ya no están en el documento.
-        Muta el dict en el lugar: la vista de dos páginas lo comparte."""
-        html = self.toHtml()
-        for nombre in [n for n in self.recursos if n not in html]:
+        """Deja en el registro exactamente las imágenes en uso. Muta el
+        dict en el lugar."""
+        usados = self.recursos_usados()
+        for nombre in [n for n in self.recursos if n not in usados]:
             del self.recursos[nombre]
+        for nombre, datos in usados.items():
+            if nombre not in self.recursos:
+                self.registrar_recurso(nombre, datos)
 
     # ------------------------------------------------------------------
-    # Fórmulas
+    # Inserción de imágenes y fórmulas
     # ------------------------------------------------------------------
+
+    def _disponible(self) -> float:
+        """Ancho útil para texto (descontando el margen de cuaderno)."""
+        return ANCHO_CONTENIDO - (self.hoja.sangria if self.hoja.margen_cuaderno else 0)
+
+    def _ajustar_a_hoja(self, ancho: float, alto: float) -> tuple[int, int]:
+        """Achica (manteniendo la proporción) lo que no entra en la hoja."""
+        disponible = self._disponible()
+        if ancho > disponible:
+            alto = alto * disponible / ancho
+            ancho = disponible
+        tope = ALTO_CONTENIDO - 20
+        if alto > tope:
+            ancho = ancho * tope / alto
+            alto = tope
+        return max(1, int(ancho)), max(1, int(alto))
+
+    def insertar_imagen(self, imagen: QImage, nombre: str | None = None) -> str:
+        """Inserta una imagen en línea en la posición del cursor y la
+        registra como recurso. Si no entra en lo que queda de la hoja, pasa
+        a la siguiente. Devuelve el nombre del recurso."""
+        if imagen.isNull():
+            raise ValueError("La imagen está vacía o no se pudo leer.")
+        if nombre is None:
+            nombre = f"img://{uuid.uuid4().hex}.png"
+        self.registrar_recurso(nombre, motor_imagenes.png_de(imagen))
+
+        formato = QTextImageFormat()
+        formato.setName(nombre)
+        ancho, alto = self._ajustar_a_hoja(imagen.width(), imagen.height())
+        formato.setWidth(ancho)
+        formato.setHeight(alto)
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        try:
+            cursor.insertImage(formato)
+        finally:
+            cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=True)
+        return nombre
 
     def insertar_formula(self, latex: str, png: bytes,
                          cursor: QTextCursor | None = None) -> None:
@@ -523,6 +788,10 @@ class EditorTexto(QTextEdit):
         formato.setWidth(imagen.width() * escala)
         formato.setHeight(imagen.height() * escala)
         (cursor if cursor is not None else self.textCursor()).insertImage(formato)
+
+    # ------------------------------------------------------------------
+    # Teclado y deshacer
+    # ------------------------------------------------------------------
 
     def keyPressEvent(self, evento) -> None:
         # Con una forma seleccionada, el teclado la maneja a ella.
@@ -546,35 +815,76 @@ class EditorTexto(QTextEdit):
             self._forma_seleccionada = None
             self.viewport().update()
 
+        if self._sel is not None and self._tecla_imagen(evento):
+            return
+
         if evento.matches(QKeySequence.StandardKey.Undo):
             self.deshacer()
+            return
+        if evento.matches(QKeySequence.StandardKey.Redo):
+            self.rehacer()
             return
         if self._pausa_conversion and evento.text() and evento.text().isprintable():
             self._pausa_conversion = False
             self._numero_bloque_anterior = self.textCursor().blockNumber()
-        desbordaba = self.desborda()
-        super().keyPressEvent(evento)
 
-        # La hoja se llenó con esta tecla: se saca lo recién tipeado y se
-        # sigue en la hoja siguiente (lo ya escrito no se mueve). Si la
-        # hoja ya desbordaba por un cambio de formato, no se toca nada.
-        if desbordaba or not self.desborda():
-            return
         texto = evento.text()
-        if evento.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self.textCursor().deletePreviousChar()
-            self.continuar_en_siguiente.emit("")
-        elif texto and texto.isprintable():
-            self.textCursor().deletePreviousChar()
-            self.continuar_en_siguiente.emit(texto)
+        es_salto = evento.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        agrega = es_salto or evento.key() == Qt.Key.Key_Tab or (
+            bool(texto) and texto.isprintable())
+        if not agrega:
+            super().keyPressEvent(evento)
+            return
+
+        # Lo que agrega texto va en un bloque de edición, para que un
+        # eventual corte por desborde quede en el mismo paso de deshacer.
+        # Las letras seguidas se suman al bloque anterior (como el
+        # deshacer normal de Qt, que deshace la corrida entera).
+        documento = self.document()
+        caret = self.textCursor()
+        sigue_corrida = (not es_salto and not caret.hasSelection()
+                         and self._corrida == (caret.position(), documento.revision()))
+        cursor = QTextCursor(documento)
+        if sigue_corrida:
+            cursor.joinPreviousEditBlock()
+        else:
+            cursor.beginEditBlock()
+        self._en_tecla = True
+        try:
+            super().keyPressEvent(evento)
+        finally:
+            self._en_tecla = False
+            cursor.endEditBlock()
+        self._reflujar_al_terminar(seguir_caret=True)
+        self._corrida = (self.textCursor().position(), documento.revision())
+        if self._conversion_pendiente:
+            # La conversión de {{...}} y cercos va como paso propio, así
+            # Ctrl+Z la revierte sin borrar lo tipeado.
+            self._conversion_pendiente = False
+            self._al_mover_cursor()
 
     def deshacer(self) -> None:
-        """Deshacer que no re-convierte un {{...}} recién restaurado.
+        """Ctrl+Z. Si el último paso fue un desborde que tocó varias hojas,
+        la ventana lo deshace en todas a la vez."""
+        if self.deshacer_grupo is not None and self.deshacer_grupo(self):
+            return
+        self.deshacer_local()
+
+    def deshacer_local(self) -> None:
+        """Deshacer que no re-convierte un {{...}} recién restaurado y que
+        restaura las imágenes libres.
 
         El código restaurado queda vetado: no se vuelve a convertir solo
         en esta sesión (siempre se puede insertar con el botón ∑)."""
         self._pausa_conversion = True
+        self._corrida = None
+        documento = self.document()
+        antes = documento.availableUndoSteps()
         self.undo()
+        despues = documento.availableUndoSteps()
+        for paso in range(antes, despues, -1):
+            if paso in self._efectos:
+                self._restaurar_libres(self._efectos[paso][0])
         bloque = self.textCursor().block()
         for _, _, codigo in self._formulas_en(bloque.text()):
             self._formulas_vetadas.add(codigo)
@@ -582,12 +892,63 @@ class EditorTexto(QTextEdit):
         if cerco is not None:
             self._cercos_vetados.add(cerco[2])
 
+    def rehacer(self) -> None:
+        self._corrida = None
+        documento = self.document()
+        antes = documento.availableUndoSteps()
+        self.redo()
+        despues = documento.availableUndoSteps()
+        for paso in range(antes + 1, despues + 1):
+            if paso in self._efectos:
+                self._restaurar_libres(self._efectos[paso][1])
+
+    def _purgar_efectos(self) -> None:
+        """Un paso nuevo descarta lo que se podía rehacer: las fotos de
+        esos pasos ya no corresponden."""
+        tope = self.document().availableUndoSteps()
+        for paso in [p for p in self._efectos if p >= tope]:
+            del self._efectos[paso]
+
+    def _restaurar_libres(self, lista: list) -> None:
+        self.imagenes_libres.cargar_lista(lista)
+        if self._sel is not None and self._sel["tipo"] == "libre":
+            self._deseleccionar()
+        self.viewport().update()
+
+    def _operacion_libres(self, cambio, antes: list | None = None) -> None:
+        """Aplica `cambio(cursor)` (que modifica las imágenes libres y
+        quizá el texto) como UN paso de deshacer."""
+        if antes is None:
+            antes = self.imagenes_libres.a_lista()
+        documento = self.document()
+        cursor = QTextCursor(documento)
+        cursor.beginEditBlock()
+        try:
+            cambio(cursor)
+            self._marca += 1
+            raiz = documento.rootFrame()
+            formato = raiz.frameFormat()
+            formato.setProperty(PROPIEDAD_MARCA, self._marca)
+            raiz.setFrameFormat(formato)
+        finally:
+            cursor.endEditBlock()
+        self._reflujar_al_terminar(seguir_caret=False)
+        self._efectos[documento.availableUndoSteps()] = (
+            antes, self.imagenes_libres.a_lista())
+        self._corrida = None
+        documento.setModified(True)
+        self.viewport().update()
+
     def _al_mover_cursor(self) -> None:
         """Convierte los {{formula}} completos que el cursor ya no está
         editando. Se dispara con cada movimiento del cursor, así funciona
         igual al tipear la última llave, al pegar o al salir de las llaves
         (y con cualquier método de entrada del sistema)."""
         if self._convirtiendo_formulas or not self.conversion_inline:
+            return
+        if self._en_tecla:
+            # Se convierte después de la tecla, como paso de deshacer propio.
+            self._conversion_pendiente = True
             return
         actual = self.textCursor().blockNumber()
         anterior = self._numero_bloque_anterior
@@ -672,12 +1033,16 @@ class EditorTexto(QTextEdit):
 
     def insertar_codigo(self, codigo: str, lenguaje: str) -> None:
         """Inserta un bloque de código coloreado en el cursor (botón </>).
-        Si no entra en la hoja, se rechaza entero como un pegado."""
-        desbordaba = self.desborda()
-        motor_codigo.insertar_codigo(self.textCursor(), codigo, lenguaje)
-        if not desbordaba and self.desborda():
-            self.undo()
-            self.contenido_no_cabe.emit()
+        Lo que no entre en la hoja sigue en la siguiente."""
+        cursor = self.textCursor()
+        cursor.beginEditBlock()
+        try:
+            motor_codigo.insertar_codigo(cursor, codigo, lenguaje)
+        finally:
+            cursor.endEditBlock()
+        self.setTextCursor(cursor)
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=True)
 
     def _buscar_cerco(self) -> tuple[int, int, str, str] | None:
         """Primer cerco ```lenguaje ... ``` completo cuyo interior no está
@@ -732,84 +1097,204 @@ class EditorTexto(QTextEdit):
         finally:
             self._convirtiendo_formulas = False
 
-    # ------------------------------------------------------------------
-
-    def _imagen_bajo(self, punto) -> tuple[int, QTextImageFormat] | None:
-        """Si `punto` (coords del viewport) cae sobre una imagen, devuelve
-        (posición del carácter de la imagen, formato)."""
-        punto_doc = QPointF(
-            punto.x() + self.horizontalScrollBar().value(),
-            punto.y() + self.verticalScrollBar().value(),
-        )
-        golpe = self.document().documentLayout().hitTest(
-            punto_doc, Qt.HitTestAccuracy.ExactHit
-        )
-        if golpe < 0:
-            return None
-
-        # El carácter de la imagen puede estar en `golpe` o justo antes.
-        for posicion_char in (golpe, golpe - 1):
-            if posicion_char < 0:
-                continue
-            cursor = QTextCursor(self.document())
-            cursor.setPosition(posicion_char + 1)
-            formato = cursor.charFormat()
-            if not formato.isImageFormat():
-                continue
-            # Verifica que el clic cayó dentro del rectángulo de la imagen.
-            inicio = QTextCursor(self.document())
-            inicio.setPosition(posicion_char)
-            fin = QTextCursor(self.document())
-            fin.setPosition(posicion_char + 1)
-            r_inicio = self.cursorRect(inicio)
-            r_fin = self.cursorRect(fin)
-            if (r_inicio.left() - 2 <= punto.x() <= r_fin.right() + 2
-                    and r_inicio.top() - 2 <= punto.y() <= r_inicio.bottom() + 2):
-                return posicion_char, formato.toImageFormat()
-        return None
-
-    def redimensionar_imagen(self, posicion: int, formato: QTextImageFormat,
-                             ancho: float, alto: float) -> None:
-        """Aplica nuevo tamaño a la imagen cuyo carácter termina en `posicion`."""
-        cursor = QTextCursor(self.document())
-        cursor.setPosition(posicion - 1)
-        cursor.setPosition(posicion, QTextCursor.MoveMode.KeepAnchor)
-        nuevo = QTextImageFormat(formato)
-        nuevo.setWidth(ancho)
-        nuevo.setHeight(alto)
-        cursor.setCharFormat(nuevo)
 
     # ------------------------------------------------------------------
-    # Manijas de redimensión (marco estilo Google Docs)
+    # Imágenes: geometría y selección
     # ------------------------------------------------------------------
+
+    def _desplazamiento(self) -> QPointF:
+        return QPointF(self.horizontalScrollBar().value(),
+                       self.verticalScrollBar().value())
+
+    def _imagenes_texto(self) -> list[tuple[int, QTextImageFormat]]:
+        """(posición, formato) de cada carácter de imagen del documento."""
+        resultado = []
+        bloque = self.document().begin()
+        while bloque.isValid():
+            iterador = bloque.begin()
+            while not iterador.atEnd():
+                fragmento = iterador.fragment()
+                if fragmento.isValid() and fragmento.charFormat().isImageFormat():
+                    formato = fragmento.charFormat().toImageFormat()
+                    for k in range(fragmento.length()):
+                        resultado.append((fragmento.position() + k, formato))
+                iterador += 1
+            bloque = bloque.next()
+        return resultado
 
     def _formato_imagen_en(self, posicion_char: int) -> QTextImageFormat | None:
-        cursor = QTextCursor(self.document())
-        cursor.setPosition(posicion_char + 1)
-        formato = cursor.charFormat()
-        return formato.toImageFormat() if formato.isImageFormat() else None
-
-    def _rect_imagen_seleccionada(self) -> QRect | None:
-        """Rectángulo de la imagen seleccionada, en coords del viewport."""
-        if self._imagen_seleccionada is None:
+        """Formato del carácter de imagen en esa posición (leído del
+        fragmento: QTextCursor.charFormat() le borra el índice de objeto,
+        que es lo que dice si la imagen es flotante)."""
+        if posicion_char < 0 or posicion_char >= self.document().characterCount() - 1:
             return None
-        formato = self._formato_imagen_en(self._imagen_seleccionada)
+        iterador = self.document().findBlock(posicion_char).begin()
+        while not iterador.atEnd():
+            fragmento = iterador.fragment()
+            inicio = fragmento.position()
+            if fragmento.isValid() and inicio <= posicion_char < inicio + fragmento.length():
+                formato = fragmento.charFormat()
+                return formato.toImageFormat() if formato.isImageFormat() else None
+            iterador += 1
+        return None
+
+    def _rect_imagen_texto(self, posicion: int,
+                           formato: QTextImageFormat | None = None) -> QRectF | None:
+        """Rectángulo visible de una imagen del texto, en coords del viewport."""
+        if formato is None:
+            formato = self._formato_imagen_en(posicion)
+            if formato is None:
+                return None
+        documento = self.document()
+        tamano = motor_imagenes.tamano_formato(documento, formato)
+        desplazamiento = self._desplazamiento()
+        flotante = motor_imagenes.posicion_flotante(documento, formato)
+        if flotante is not None:
+            marco = motor_imagenes.marco_de(documento, formato)
+            r = documento.documentLayout().frameBoundingRect(marco)
+            if flotante == motor_imagenes.POSICION_FLOTANTE["derecha"]:
+                x = r.right() - tamano.width()
+            else:
+                x = r.left()
+            return QRectF(x, r.top(), tamano.width(),
+                          tamano.height()).translated(-desplazamiento)
+        bloque = documento.findBlock(posicion)
+        layout = bloque.layout()
+        if layout is None or layout.lineCount() == 0:
+            return None
+        relativa = posicion - bloque.position()
+        linea = layout.lineForTextPosition(relativa)
+        if not linea.isValid():
+            return None
+        # Origen del layout del bloque en coords del documento.
+        origen = (documento.documentLayout().blockBoundingRect(bloque).topLeft()
+                  - layout.boundingRect().topLeft())
+        x = origen.x() + linea.cursorToX(relativa)[0]
+        base = origen.y() + linea.y() + linea.ascent()  # la imagen apoya en la base
+        return QRectF(x, base - tamano.height(), tamano.width(),
+                      tamano.height()).translated(-desplazamiento)
+
+    def _imagen_en(self, punto: QPointF) -> dict | None:
+        """Imagen bajo `punto` (viewport), de la capa de más arriba a la
+        de más abajo. Las de detrás del texto se agarran donde no hay
+        letras encima."""
+        for imagen in reversed(self.imagenes_libres.capa(True)):
+            if imagen.rect().contains(punto):
+                return {"tipo": "libre", "img": imagen}
+        for posicion, formato in reversed(self._imagenes_texto()):
+            rect = self._rect_imagen_texto(posicion, formato)
+            if rect is not None and rect.adjusted(-1, -1, 1, 1).contains(punto):
+                return {"tipo": "texto", "pos": posicion}
+        punto_doc = punto + self._desplazamiento()
+        sobre_letra = self.document().documentLayout().hitTest(
+            punto_doc, Qt.HitTestAccuracy.ExactHit) >= 0
+        if not sobre_letra:
+            for imagen in reversed(self.imagenes_libres.capa(False)):
+                if imagen.rect().contains(punto):
+                    return {"tipo": "libre", "img": imagen}
+        return None
+
+    def _rect_seleccion(self) -> QRectF | None:
+        sel = self._sel
+        if sel is None:
+            return None
+        if sel["tipo"] == "libre":
+            if sel["img"] not in self.imagenes_libres.imagenes:
+                return None
+            return sel["img"].rect()
+        return self._rect_imagen_texto(sel["pos"])
+
+    def _formato_seleccion(self) -> QTextImageFormat | None:
+        if self._sel is None or self._sel["tipo"] != "texto":
+            return None
+        return self._formato_imagen_en(self._sel["pos"])
+
+    def _nombre_seleccion(self) -> str | None:
+        if self._sel is None:
+            return None
+        if self._sel["tipo"] == "libre":
+            return self._sel["img"].nombre
+        formato = self._formato_seleccion()
+        return formato.name() if formato is not None else None
+
+    def modo_imagen_seleccionada(self) -> str | None:
+        if self._sel is None:
+            return None
+        if self._sel["tipo"] == "libre":
+            return self._sel["img"].modo
+        formato = self._formato_seleccion()
         if formato is None:
             return None
-        inicio = QTextCursor(self.document())
-        inicio.setPosition(self._imagen_seleccionada)
-        r = self.cursorRect(inicio)
-        ancho = int(formato.width()) or 100
-        alto = int(formato.height()) or 100
-        # La imagen apoya sobre la línea de base, alineada a la izquierda.
-        return QRect(r.left(), r.bottom() - alto, ancho, alto)
+        return motor_imagenes.modo_de_formato(self.document(), formato)
+
+    def tamano_imagen_seleccionada(self) -> tuple[int, int] | None:
+        rect = self._rect_seleccion()
+        if rect is None:
+            return None
+        return round(rect.width()), round(rect.height())
+
+    def _seleccionar(self, golpe: dict) -> None:
+        if golpe["tipo"] == "texto":
+            self._seleccionar_texto(golpe["pos"])
+        else:
+            self._seleccionar_libre(golpe["img"])
+
+    def _seleccionar_texto(self, posicion: int) -> None:
+        if self._formato_imagen_en(posicion) is None:
+            self._deseleccionar()
+            return
+        self._forma_seleccionada = None
+        self._sel = {"tipo": "texto", "pos": posicion}
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(posicion)
+        cursor.setPosition(posicion + 1, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self._timer_barra.start()
+        self.viewport().update()
+
+    def _seleccionar_libre(self, imagen) -> None:
+        self._forma_seleccionada = None
+        self._sel = {"tipo": "libre", "img": imagen}
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            cursor.clearSelection()
+            self.setTextCursor(cursor)
+        self._timer_barra.start()
+        self.viewport().update()
+
+    def _deseleccionar(self) -> None:
+        self._sel = None
+        self._presion = None
+        self._arrastre_img = None
+        self._redimension = None
+        self.barra_imagen.hide()
+        self.viewport().update()
+
+    def _verificar_seleccion_imagen(self) -> None:
+        """Quita el marco si la selección de texto dejó de ser la imagen."""
+        if self._sel is None or self._sel["tipo"] != "texto":
+            return
+        seleccion = self.textCursor()
+        posicion = self._sel["pos"]
+        if not (seleccion.selectionStart() == posicion
+                and seleccion.selectionEnd() == posicion + 1):
+            self._deseleccionar()
+
+    def focusOutEvent(self, evento) -> None:
+        # Al pasar a otra hoja se suelta la imagen (no al abrir un menú o
+        # un diálogo, que vuelven acá).
+        if evento.reason() not in (Qt.FocusReason.PopupFocusReason,
+                                   Qt.FocusReason.ActiveWindowFocusReason):
+            if self._sel is not None:
+                self._deseleccionar()
+        super().focusOutEvent(evento)
 
     @staticmethod
-    def _manijas(rect: QRect) -> dict[str, QRect]:
+    def _manijas(rect: QRectF) -> dict[str, QRectF]:
         m = TAMANO_MANIJA
 
         def caja(x, y):
-            return QRect(x - m // 2, y - m // 2, m, m)
+            return QRectF(x - m / 2, y - m / 2, m, m)
 
         cx, cy = rect.center().x(), rect.center().y()
         return {
@@ -823,38 +1308,458 @@ class EditorTexto(QTextEdit):
             "l": caja(rect.left(), cy),
         }
 
-    def _manija_bajo(self, punto: QPoint) -> str | None:
-        rect = self._rect_imagen_seleccionada()
+    def _manija_bajo(self, punto: QPointF) -> str | None:
+        rect = self._rect_seleccion()
         if rect is None:
             return None
         for nombre, caja in self._manijas(rect).items():
-            if caja.adjusted(-2, -2, 2, 2).contains(punto):
+            if caja.adjusted(-3, -3, 3, 3).contains(punto):
                 return nombre
         return None
 
-    def _verificar_seleccion_imagen(self) -> None:
-        """Quita el marco si la selección dejó de ser la imagen."""
-        if self._imagen_seleccionada is None:
+    # ------------------------------------------------------------------
+    # Barrita flotante y menú de la imagen
+    # ------------------------------------------------------------------
+
+    def _alineacion_seleccion(self) -> str | None:
+        if self._sel is None or self._sel["tipo"] != "texto":
+            return None
+        bloque = self.document().findBlock(self._sel["pos"])
+        alineacion = bloque.blockFormat().alignment() & Qt.AlignmentFlag.AlignHorizontal_Mask
+        for clave, valor in ALINEACIONES_IMAGEN.items():
+            if alineacion == valor:
+                return clave
+        return "alinear_izquierda"
+
+    def _es_formula_seleccion(self) -> bool:
+        nombre = self._nombre_seleccion()
+        return nombre is not None and motor_latex.latex_de_recurso(nombre) is not None
+
+    def _actualizar_barra_imagen(self) -> None:
+        rect = self._rect_seleccion()
+        barra = self.barra_imagen
+        if (rect is None or self._arrastre_img is not None
+                or self._redimension is not None or self._lapiz_activo):
+            barra.hide()
+            if rect is None and self._sel is not None:
+                self._sel = None
+                self.viewport().update()
             return
-        sel = self.textCursor()
-        if not (sel.selectionStart() == self._imagen_seleccionada
-                and sel.selectionEnd() == self._imagen_seleccionada + 1):
-            self._imagen_seleccionada = None
-            self._redimension = None
-            self.viewport().update()
+        barra.actualizar(self.modo_imagen_seleccionada(),
+                         self._alineacion_seleccion(), self._es_formula_seleccion())
+        ancho_v, alto_v = self.viewport().width(), self.viewport().height()
+        x = min(max(rect.left(), 4), ancho_v - barra.width() - 4)
+        y = rect.bottom() + 10
+        if y + barra.height() > alto_v - 4:
+            y = rect.top() - barra.height() - 10
+            if y < 4:
+                y = min(rect.bottom() - barra.height() - 8, alto_v - barra.height() - 4)
+        barra.move(int(x), int(y))
+        barra.show()
+        barra.raise_()
+
+    def _accion_barra(self, clave: str) -> None:
+        if clave in motor_imagenes.MODOS:
+            self.cambiar_modo_imagen(clave)
+        elif clave in ALINEACIONES_IMAGEN:
+            self.alinear_imagen(clave)
+        elif clave == "rotar":
+            self.rotar_imagen()
+        elif clave == "original":
+            self.tamano_original_imagen()
+        elif clave == "tamano":
+            self.pedir_tamano_imagen.emit()
+        elif clave == "borrar":
+            self.borrar_imagen_seleccionada()
+        self.setFocus()
+
+    def _menu_imagen(self) -> QMenu:
+        menu = QMenu(self)
+        es_formula = self._es_formula_seleccion()
+        modo = self.modo_imagen_seleccionada()
+        if not es_formula:
+            for clave in motor_imagenes.MODOS:
+                accion = menu.addAction(AYUDAS_IMAGEN[clave])
+                accion.setCheckable(True)
+                accion.setChecked(clave == modo)
+                accion.triggered.connect(
+                    lambda _=False, c=clave: self._accion_barra(c))
+            menu.addSeparator()
+        if modo == "linea":
+            alineacion = self._alineacion_seleccion()
+            for clave in ALINEACIONES_IMAGEN:
+                accion = menu.addAction(AYUDAS_IMAGEN[clave])
+                accion.setCheckable(True)
+                accion.setChecked(clave == alineacion)
+                accion.triggered.connect(
+                    lambda _=False, c=clave: self._accion_barra(c))
+            menu.addSeparator()
+        claves = ("tamano",) if es_formula else ("rotar", "original", "tamano")
+        for clave in claves:
+            menu.addAction(AYUDAS_IMAGEN[clave],
+                           lambda c=clave: self._accion_barra(c))
+        menu.addSeparator()
+        menu.addAction("Cortar", self.cortar_imagen)
+        menu.addAction("Copiar", self.copiar_imagen)
+        menu.addAction("Borrar", self.borrar_imagen_seleccionada)
+        return menu
+
+    def _tecla_imagen(self, evento) -> bool:
+        """Teclas con una imagen seleccionada. True si se consumió."""
+        tecla = evento.key()
+        if tecla == Qt.Key.Key_Escape:
+            if self._sel["tipo"] == "texto":
+                cursor = QTextCursor(self.document())
+                cursor.setPosition(self._sel["pos"] + 1)
+                self.setTextCursor(cursor)
+            self._deseleccionar()
+            return True
+        if self._sel["tipo"] != "libre":
+            return False  # Supr, Ctrl+X, etc.: los maneja la selección de texto
+        if tecla in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.borrar_imagen_seleccionada()
+            return True
+        if evento.matches(QKeySequence.StandardKey.Copy):
+            self.copiar_imagen()
+            return True
+        if evento.matches(QKeySequence.StandardKey.Cut):
+            self.cortar_imagen()
+            return True
+        paso = 10 if evento.modifiers() & Qt.KeyboardModifier.ShiftModifier else 2
+        flechas = {Qt.Key.Key_Left: (-paso, 0), Qt.Key.Key_Right: (paso, 0),
+                   Qt.Key.Key_Up: (0, -paso), Qt.Key.Key_Down: (0, paso)}
+        if tecla in flechas:
+            imagen = self._sel["img"]
+            dx, dy = flechas[tecla]
+
+            def mover(_cursor):
+                imagen.x += dx
+                imagen.y += dy
+            self._operacion_libres(mover)
+            self._timer_barra.start()
+            return True
+        if evento.matches(QKeySequence.StandardKey.Undo) or \
+                evento.matches(QKeySequence.StandardKey.Redo):
+            return False
+        # Cualquier otra tecla vuelve al texto.
+        self._deseleccionar()
+        return False
+
+    # ------------------------------------------------------------------
+    # Imágenes: operaciones
+    # ------------------------------------------------------------------
+
+    def _formato_nuevo(self, nombre: str, ancho: float, alto: float) -> QTextImageFormat:
+        formato = QTextImageFormat()
+        formato.setName(nombre)
+        formato.setWidth(round(ancho))
+        formato.setHeight(round(alto))
+        return formato
+
+    @staticmethod
+    def _insertar_en(cursor: QTextCursor, posicion: int,
+                     formato: QTextImageFormat, modo: str) -> None:
+        cursor.setPosition(posicion)
+        if modo in motor_imagenes.POSICION_FLOTANTE:
+            cursor.insertImage(formato, motor_imagenes.POSICION_FLOTANTE[modo])
+        else:
+            cursor.insertImage(formato)
+
+    def _mover_imagen_texto(self, origen: int, destino: int, modo: str,
+                            formato: QTextImageFormat | None = None) -> int:
+        """Mueve (o re-inserta con otro modo) la imagen del carácter
+        `origen` a la posición `destino` (contada antes de quitarla), como
+        un solo paso de deshacer. Devuelve su posición final."""
+        if formato is None:
+            formato = self._formato_imagen_en(origen)
+        tamano = motor_imagenes.tamano_formato(self.document(), formato)
+        nuevo = self._formato_nuevo(formato.name(), tamano.width(), tamano.height())
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        try:
+            cursor.setPosition(origen)
+            cursor.setPosition(origen + 1, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+            final = destino - 1 if destino > origen else destino
+            self._insertar_en(cursor, final, nuevo, modo)
+        finally:
+            cursor.endEditBlock()
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=False)
+        return final
+
+    def _ancla_para(self, y_doc: float) -> int:
+        """Inicio de la línea que está a la altura `y_doc` (para anclar una
+        imagen con texto alrededor donde se la suelta)."""
+        x = MARGEN_DOCUMENTO + (self.hoja.sangria if self.hoja.margen_cuaderno else 0) + 2
+        posicion = self.document().documentLayout().hitTest(
+            QPointF(x, y_doc), Qt.HitTestAccuracy.FuzzyHit)
+        return self._inicio_de_linea(max(posicion, 0))
+
+    def _lado_para(self, rect: QRectF) -> str:
+        centro = MARGEN_DOCUMENTO + ANCHO_CONTENIDO / 2
+        return "izquierda" if rect.center().x() < centro else "derecha"
+
+    def cambiar_modo_imagen(self, modo: str) -> None:
+        sel = self._sel
+        if sel is None or modo not in motor_imagenes.MODOS:
+            return
+        if sel["tipo"] == "texto":
+            posicion = sel["pos"]
+            formato = self._formato_imagen_en(posicion)
+            if formato is None:
+                return
+            actual = motor_imagenes.modo_de_formato(self.document(), formato)
+            if modo == actual:
+                return
+            if modo in motor_imagenes.MODOS_TEXTO:
+                final = self._mover_imagen_texto(posicion, posicion, modo, formato)
+                self._seleccionar_texto(final)
+                return
+            # De texto a libre: queda exactamente donde se veía.
+            rect = self._rect_imagen_texto(posicion, formato)
+            imagen = motor_imagenes.ImagenLibre(
+                formato.name(), rect.x(), rect.y(), rect.width(), rect.height(),
+                delante=(modo == "delante"))
+
+            def a_libre(cursor):
+                cursor.setPosition(posicion)
+                cursor.setPosition(posicion + 1, QTextCursor.MoveMode.KeepAnchor)
+                cursor.removeSelectedText()
+                self.imagenes_libres.imagenes.append(imagen)
+            self._operacion_libres(a_libre)
+            self._seleccionar_libre(imagen)
+            return
+
+        imagen = sel["img"]
+        if modo == imagen.modo:
+            return
+        if modo in motor_imagenes.MODOS_LIBRES:
+            def cambiar_capa(_cursor):
+                imagen.delante = modo == "delante"
+                self.imagenes_libres.imagenes.remove(imagen)
+                self.imagenes_libres.imagenes.append(imagen)
+            self._operacion_libres(cambiar_capa)
+            self._seleccionar_libre(imagen)
+            return
+        # De libre a texto: en línea donde está su esquina, o con texto
+        # alrededor anclada a la línea de su borde superior.
+        rect = imagen.rect()
+        rect_doc = rect.translated(self._desplazamiento())
+        if modo == "linea":
+            destino = max(0, self.document().documentLayout().hitTest(
+                rect_doc.topLeft(), Qt.HitTestAccuracy.FuzzyHit))
+            ancho, alto = self._ajustar_a_hoja(rect.width(), rect.height())
+        else:
+            destino = self._ancla_para(rect_doc.top())
+            ancho, alto = rect.width(), rect.height()
+        formato = self._formato_nuevo(imagen.nombre, ancho, alto)
+
+        def a_texto(cursor):
+            self.imagenes_libres.imagenes.remove(imagen)
+            self._insertar_en(cursor, destino, formato, modo)
+        self._operacion_libres(a_texto)
+        self._seleccionar_texto(destino)
+
+    def alinear_imagen(self, clave: str) -> None:
+        if self._sel is None or self._sel["tipo"] != "texto":
+            return
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(self._sel["pos"])
+        formato = cursor.blockFormat()
+        formato.setAlignment(ALINEACIONES_IMAGEN[clave])
+        cursor.setBlockFormat(formato)
+        self._corrida = None
+        self._timer_barra.start()
+
+    def aplicar_tamano_seleccion(self, ancho: float, alto: float) -> None:
+        """Tamaño exacto (diálogo) para la imagen seleccionada."""
+        if self._sel is None:
+            return
+        ancho = max(TAMANO_MINIMO_IMAGEN, ancho)
+        alto = max(TAMANO_MINIMO_IMAGEN, alto)
+        if self._sel["tipo"] == "texto":
+            posicion = self._sel["pos"]
+            formato = self._formato_imagen_en(posicion)
+            if formato is not None:
+                self.redimensionar_imagen(posicion + 1, formato, ancho, alto)
+                self._seleccionar_texto(posicion)
+            return
+        imagen = self._sel["img"]
+
+        def redimensionar(_cursor):
+            imagen.ancho, imagen.alto = ancho, alto
+        self._operacion_libres(redimensionar)
+        self._timer_barra.start()
+
+    def redimensionar_imagen(self, posicion: int, formato: QTextImageFormat,
+                             ancho: float, alto: float) -> None:
+        """Aplica nuevo tamaño a la imagen cuyo carácter termina en
+        `posicion` (lo que deje de entrar pasa a la hoja siguiente)."""
+        ancho = min(ancho, self._disponible())
+        alto = min(alto, ALTO_CONTENIDO - 4)
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        try:
+            cursor.setPosition(posicion - 1)
+            cursor.setPosition(posicion, QTextCursor.MoveMode.KeepAnchor)
+            nuevo = QTextImageFormat(formato)  # conserva si es flotante
+            nuevo.setWidth(round(ancho))
+            nuevo.setHeight(round(alto))
+            cursor.setCharFormat(nuevo)
+        finally:
+            cursor.endEditBlock()
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=False)
+
+    def rotar_imagen(self) -> None:
+        nombre = self._nombre_seleccion()
+        datos = self.imagen_de_recurso(nombre) if nombre else None
+        if datos is None or self._es_formula_seleccion():
+            return
+        nombre_nuevo = f"img://{uuid.uuid4().hex}.png"
+        self.registrar_recurso(nombre_nuevo, motor_imagenes.rotar_png(datos))
+        if self._sel["tipo"] == "texto":
+            posicion = self._sel["pos"]
+            formato = self._formato_imagen_en(posicion)
+            tamano = motor_imagenes.tamano_formato(self.document(), formato)
+            ancho, alto = self._ajustar_a_hoja(tamano.height(), tamano.width())
+            cursor = QTextCursor(self.document())
+            cursor.beginEditBlock()
+            try:
+                cursor.setPosition(posicion)
+                cursor.setPosition(posicion + 1, QTextCursor.MoveMode.KeepAnchor)
+                nuevo = QTextImageFormat(formato)
+                nuevo.setName(nombre_nuevo)
+                nuevo.setWidth(ancho)
+                nuevo.setHeight(alto)
+                cursor.setCharFormat(nuevo)
+            finally:
+                cursor.endEditBlock()
+            self._corrida = None
+            self._reflujar_al_terminar(seguir_caret=False)
+            self._seleccionar_texto(posicion)
+            return
+        imagen = self._sel["img"]
+
+        def rotar(_cursor):
+            centro = imagen.rect().center()
+            imagen.nombre = nombre_nuevo
+            imagen.ancho, imagen.alto = imagen.alto, imagen.ancho
+            imagen.x = centro.x() - imagen.ancho / 2
+            imagen.y = centro.y() - imagen.alto / 2
+        self._operacion_libres(rotar)
+        self._timer_barra.start()
+
+    def tamano_original_imagen(self) -> None:
+        nombre = self._nombre_seleccion()
+        datos = self.imagen_de_recurso(nombre) if nombre else None
+        if datos is None:
+            return
+        original = QImage.fromData(datos)
+        ancho, alto = self._ajustar_a_hoja(original.width(), original.height())
+        self.aplicar_tamano_seleccion(ancho, alto)
+
+    def borrar_imagen_seleccionada(self) -> None:
+        sel = self._sel
+        if sel is None:
+            return
+        if sel["tipo"] == "texto":
+            cursor = QTextCursor(self.document())
+            cursor.setPosition(sel["pos"])
+            cursor.setPosition(sel["pos"] + 1, QTextCursor.MoveMode.KeepAnchor)
+            cursor.removeSelectedText()
+            self.setTextCursor(cursor)
+            self._deseleccionar()
+            return
+        imagen = sel["img"]
+        self._deseleccionar()
+        self._operacion_libres(lambda _c: self.imagenes_libres.imagenes.remove(imagen))
+
+    def copiar_imagen(self) -> None:
+        nombre = self._nombre_seleccion()
+        datos = self.imagen_de_recurso(nombre) if nombre else None
+        if self._sel is not None and self._sel["tipo"] == "texto":
+            self.copy()  # conserva fórmulas y formato al pegar en la app
+        elif datos is not None:
+            QApplication.clipboard().setImage(QImage.fromData(datos))
+
+    def cortar_imagen(self) -> None:
+        self.copiar_imagen()
+        self.borrar_imagen_seleccionada()
+
+    # ------------------------------------------------------------------
+    # Imágenes: arrastre y redimensión con el mouse
+    # ------------------------------------------------------------------
+
+    def _actualizar_arrastre(self, punto: QPointF) -> None:
+        datos = self._arrastre_img
+        delta = punto - self._presion["punto"]
+        rect = self._presion["rect"].translated(delta)
+        datos["rect"] = rect
+        sel = self._sel
+        if sel["tipo"] == "libre":
+            sel["img"].x, sel["img"].y = rect.x(), rect.y()
+        else:
+            formato = self._formato_imagen_en(sel["pos"])
+            modo = motor_imagenes.modo_de_formato(self.document(), formato)
+            punto_doc = punto + self._desplazamiento()
+            if modo == "linea":
+                datos["destino"] = max(0, self.document().documentLayout().hitTest(
+                    punto_doc, Qt.HitTestAccuracy.FuzzyHit))
+            else:
+                datos["destino"] = self._ancla_para(
+                    rect.translated(self._desplazamiento()).top())
+                datos["lado"] = self._lado_para(rect)
+            datos["modo"] = modo
+        self.viewport().update()
+
+    def _terminar_arrastre(self) -> None:
+        datos = self._arrastre_img
+        self._arrastre_img = None
+        sel = self._sel
+        if sel is None:
+            return
+        if sel["tipo"] == "libre":
+            self._operacion_libres(lambda _c: None, antes=self._presion["antes"])
+            self._timer_barra.start()
+            return
+        origen = sel["pos"]
+        destino = datos.get("destino")
+        if destino is None:
+            self._timer_barra.start()
+            return
+        modo = datos["modo"]
+        if modo == "linea":
+            if destino in (origen, origen + 1):
+                self._timer_barra.start()
+                self.viewport().update()
+                return
+        else:
+            modo = datos["lado"]
+            actual = self._inicio_de_linea(origen)
+            mismo_sitio = destino in (origen, actual) and modo == \
+                motor_imagenes.modo_de_formato(self.document(), self._formato_imagen_en(origen))
+            if mismo_sitio:
+                self._timer_barra.start()
+                self.viewport().update()
+                return
+        final = self._mover_imagen_texto(origen, destino, modo)
+        self._seleccionar_texto(final)
 
     def _iniciar_redimension(self, manija: str) -> None:
-        rect = self._rect_imagen_seleccionada()
+        rect = self._rect_seleccion()
         if rect is None:
             return
         self._redimension = {
             "manija": manija,
-            "rect": rect,
-            "proporcion": rect.width() / max(rect.height(), 1),
-            "nuevo": (rect.width(), rect.height()),
+            "rect": QRectF(rect),
+            "nuevo": QRectF(rect),
+            "antes": self.imagenes_libres.a_lista(),
         }
+        self.barra_imagen.hide()
 
-    def _actualizar_redimension(self, punto: QPoint) -> None:
+    def _actualizar_redimension(self, punto: QPointF, libre: bool) -> None:
         datos = self._redimension
         rect, manija = datos["rect"], datos["manija"]
 
@@ -867,55 +1772,144 @@ class EditorTexto(QTextEdit):
             ancho = abs(punto.x() - ancla_x)
         if manija not in ("l", "r"):
             alto = abs(punto.y() - ancla_y)
-
-        ancho = max(TAMANO_MINIMO_IMAGEN, min(ancho, ANCHO_CONTENIDO))
+        ancho = max(TAMANO_MINIMO_IMAGEN, ancho)
         alto = max(TAMANO_MINIMO_IMAGEN, alto)
-        if manija in ESQUINAS:  # esquinas: proporción fija, manda el ancho
-            alto = max(TAMANO_MINIMO_IMAGEN, round(ancho / datos["proporcion"]))
 
-        datos["nuevo"] = (ancho, alto)
+        en_texto = self._sel is not None and self._sel["tipo"] == "texto"
+        tope_ancho = self._disponible() if en_texto else 3 * ANCHO_PAGINA
+        tope_alto = ALTO_CONTENIDO - 4 if en_texto else 3 * ALTO_PAGINA
+        if manija in ESQUINAS and not libre:
+            # Proporción fija: manda el lado que más se estiró.
+            escala = max(ancho / rect.width(), alto / rect.height())
+            escala = min(escala, tope_ancho / rect.width(), tope_alto / rect.height())
+            escala = max(escala, TAMANO_MINIMO_IMAGEN / min(rect.width(), rect.height()))
+            ancho, alto = rect.width() * escala, rect.height() * escala
+        else:
+            ancho, alto = min(ancho, tope_ancho), min(alto, tope_alto)
+
+        x = ancla_x - ancho if manija in ("tl", "l", "bl") else ancla_x
+        y = ancla_y - alto if manija in ("tl", "t", "tr") else ancla_y
+        if manija in ("t", "b"):
+            x = rect.left()
+        if manija in ("l", "r"):
+            y = rect.top()
+        datos["nuevo"] = QRectF(x, y, ancho, alto)
         self.viewport().update()
 
     def _terminar_redimension(self) -> None:
         datos = self._redimension
         self._redimension = None
-        posicion = self._imagen_seleccionada
-        if datos is None or posicion is None:
+        sel = self._sel
+        if datos is None or sel is None:
             return
-        formato = self._formato_imagen_en(posicion)
-        if formato is not None:
-            ancho, alto = datos["nuevo"]
-            self.redimensionar_imagen(posicion + 1, formato, ancho, alto)
-            # Vuelve a seleccionar la imagen para que el marco siga visible.
-            cursor = QTextCursor(self.document())
-            cursor.setPosition(posicion)
-            cursor.setPosition(posicion + 1, QTextCursor.MoveMode.KeepAnchor)
-            self.setTextCursor(cursor)
+        nuevo = datos["nuevo"]
+        if sel["tipo"] == "texto":
+            posicion = sel["pos"]
+            formato = self._formato_imagen_en(posicion)
+            if formato is not None:
+                self.redimensionar_imagen(posicion + 1, formato,
+                                          nuevo.width(), nuevo.height())
+                self._seleccionar_texto(posicion)
+        else:
+            imagen = sel["img"]
+
+            def redimensionar(_cursor):
+                imagen.x, imagen.y = nuevo.x(), nuevo.y()
+                imagen.ancho, imagen.alto = nuevo.width(), nuevo.height()
+            self._operacion_libres(redimensionar, antes=datos["antes"])
+        self._timer_barra.start()
         self.viewport().update()
 
-    def _pintar_marco_imagen(self, painter: QPainter) -> None:
-        rect = self._rect_imagen_seleccionada()
+    # ------------------------------------------------------------------
+    # Imágenes: pintado
+    # ------------------------------------------------------------------
+
+    def _imagen_qt(self, nombre: str) -> QImage | None:
+        return motor_imagenes.a_qimage(self.document().resource(
+            QTextDocument.ResourceType.ImageResource, QUrl(nombre)))
+
+    def _pintar_libres(self, painter: QPainter, delante: bool) -> None:
+        for imagen in self.imagenes_libres.capa(delante):
+            motor_imagenes.dibujar_imagen(painter, imagen.rect(),
+                                          self._imagen_qt(imagen.nombre),
+                                          imagen.nombre)
+
+    def _pintar_seleccion_imagen(self, painter: QPainter) -> None:
+        rect = self._rect_seleccion()
         if rect is None:
             return
         color = QColor(COLOR_MARCO)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        nombre = self._nombre_seleccion()
 
         if self._redimension is not None:
-            ancho, alto = self._redimension["nuevo"]
-            vista_previa = QRect(rect.left(), rect.bottom() - alto, ancho, alto)
-            pen = QPen(color, 1, Qt.PenStyle.DashLine)
-            painter.setPen(pen)
+            nuevo = self._redimension["nuevo"]
+            motor_imagenes.dibujar_imagen(painter, nuevo, self._imagen_qt(nombre),
+                                          nombre, opacidad=0.75)
+            painter.setPen(QPen(color, 1, Qt.PenStyle.DashLine))
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRect(vista_previa)
+            painter.drawRect(nuevo)
+            self._pintar_medida(painter, nuevo)
+            return
+
+        arrastre = self._arrastre_img
+        if arrastre is not None and self._sel["tipo"] == "texto":
+            fantasma = arrastre.get("rect", rect)
+            motor_imagenes.dibujar_imagen(painter, fantasma, self._imagen_qt(nombre),
+                                          nombre, opacidad=0.5)
+            painter.setPen(QPen(color, 1, Qt.PenStyle.DashLine))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(fantasma)
+            self._pintar_destino(painter, arrastre)
             return
 
         painter.setPen(QPen(color, 2))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(rect)
+        if arrastre is not None:
+            return
         painter.setPen(QPen(color, 1))
         painter.setBrush(QColor("white"))
         for caja in self._manijas(rect).values():
             painter.drawRect(caja)
+
+    def _pintar_destino(self, painter: QPainter, arrastre: dict) -> None:
+        """Rayita azul donde caerá la imagen al soltarla."""
+        destino = arrastre.get("destino")
+        if destino is None:
+            return
+        cursor = QTextCursor(self.document())
+        cursor.setPosition(min(destino, self.document().characterCount() - 1))
+        r = self.cursorRect(cursor)
+        painter.setPen(QPen(QColor(COLOR_MARCO), 2))
+        if arrastre.get("modo") == "linea":
+            painter.drawLine(r.left(), r.top(), r.left(), r.bottom())
+        else:
+            # Ancla de una imagen con texto alrededor: raya en el borde
+            # del lado donde va a flotar, a la altura de la línea.
+            x_izq = MARGEN_DOCUMENTO + (self.hoja.sangria if self.hoja.margen_cuaderno else 0)
+            x_der = MARGEN_DOCUMENTO + ANCHO_CONTENIDO
+            x = x_izq if arrastre.get("lado") == "izquierda" else x_der
+            painter.drawLine(int(x), r.top(), int(x), r.bottom() + 24)
+
+    def _pintar_medida(self, painter: QPainter, rect: QRectF) -> None:
+        texto = motor_imagenes.texto_medida(rect.width(), rect.height(), PX_POR_MM)
+        fuente = painter.font()
+        fuente.setPointSize(8)
+        painter.setFont(fuente)
+        metrica = painter.fontMetrics()
+        ancho = metrica.horizontalAdvance(texto) + 10
+        alto = metrica.height() + 4
+        x = min(rect.right() - ancho, self.viewport().width() - ancho - 2)
+        y = rect.bottom() + 6
+        if y + alto > self.viewport().height():
+            y = rect.bottom() - alto - 4
+        caja = QRectF(max(x, 2), y, ancho, alto)
+        painter.setPen(QPen(QColor("#a6a6a6"), 1))
+        painter.setBrush(QColor("#d9d9d9"))
+        painter.drawRect(caja)
+        painter.setPen(QColor("#2f2f2f"))
+        painter.drawText(caja, Qt.AlignmentFlag.AlignCenter, texto)
 
     # ------------------------------------------------------------------
     # Lápiz
@@ -925,6 +1919,7 @@ class EditorTexto(QTextEdit):
         self._lapiz_activo = activo
         self._trazo_en_curso = None
         if activo:
+            self._deseleccionar()
             self.viewport().setCursor(cursor_lapiz())
         else:
             self.viewport().setCursor(Qt.CursorShape.IBeamCursor)
@@ -938,8 +1933,8 @@ class EditorTexto(QTextEdit):
         return (x, pos.y() + self.verticalScrollBar().value())
 
     def paintEvent(self, evento) -> None:
-        # Fondo y patrón de hoja, debajo del texto (el stylesheet deja el
-        # fondo del QTextEdit transparente para que esto se vea).
+        # Fondo, patrón de hoja e imágenes de detrás, debajo del texto (el
+        # stylesheet deja el fondo del QTextEdit transparente).
         painter = QPainter(self.viewport())
         painter.fillRect(
             evento.rect(),
@@ -947,18 +1942,20 @@ class EditorTexto(QTextEdit):
         )
         self._pintar_fondo_pdf(painter)
         self._pintar_hoja(painter)
+        self._pintar_libres(painter, delante=False)
         painter.end()
 
         super().paintEvent(evento)
 
         painter = QPainter(self.viewport())
+        self._pintar_libres(painter, delante=True)
         if self.trazos.trazos:
             painter.setRenderHint(QPainter.RenderHint.Antialiasing)
             for trazo in self.trazos.trazos:
                 dibujar_trazo(painter, trazo)
         self._pintar_formas(painter)
-        if self._imagen_seleccionada is not None:
-            self._pintar_marco_imagen(painter)
+        if self._sel is not None:
+            self._pintar_seleccion_imagen(painter)
         self._pintar_asa_sangria(painter)
         self._pintar_numero(painter)
         self._pintar_aviso_desborde(painter)
@@ -978,84 +1975,83 @@ class EditorTexto(QTextEdit):
             return
 
         if evento.button() == Qt.MouseButton.LeftButton:
-            punto = evento.position().toPoint()
+            punto = evento.position()
 
             # ¿Agarró la línea del margen de cuaderno? Empieza el arrastre
             # de la sangría (el texto se reacomoda al soltar).
-            if self._sobre_linea_margen(evento.position()):
+            if self._sobre_linea_margen(punto):
                 self._arrastrando_sangria = True
                 return
 
             # ¿Manija de la forma seleccionada? Redimensiona / mueve extremo.
-            manija_forma = self._manija_forma_bajo(evento.position())
+            manija_forma = self._manija_forma_bajo(punto)
             if manija_forma is not None:
                 self._arrastre_forma = {"modo": "manija", "manija": manija_forma}
                 return
 
+            # ¿Manija de la imagen seleccionada? Empieza la redimensión.
+            manija = self._manija_bajo(punto)
+            if manija is not None:
+                self._iniciar_redimension(manija)
+                return
+
             # ¿Clic sobre el contorno de una forma? La selecciona y empieza
-            # a moverla; un clic fuera la deselecciona (y sigue como clic
-            # normal de texto).
-            forma = self._forma_bajo(evento.position())
+            # a moverla; un clic fuera la deselecciona.
+            forma = self._forma_bajo(punto)
             if forma is not None:
+                if self._sel is not None:
+                    self._deseleccionar()
                 self._forma_seleccionada = forma
-                self._arrastre_forma = {
-                    "modo": "mover",
-                    "x": evento.position().x(), "y": evento.position().y(),
-                }
+                self._arrastre_forma = {"modo": "mover", "x": punto.x(), "y": punto.y()}
                 self.viewport().update()
                 return
             if self._forma_seleccionada is not None:
                 self._forma_seleccionada = None
                 self.viewport().update()
 
-            # ¿Clic sobre una manija del marco? Empieza la redimensión.
-            manija = self._manija_bajo(punto)
-            if manija is not None:
-                self._iniciar_redimension(manija)
-                return
-
-            golpe = self._imagen_bajo(punto)
+            # ¿Clic sobre una imagen? La selecciona; si después se mueve
+            # el mouse, se arrastra.
+            golpe = self._imagen_en(punto)
             if golpe is not None:
-                posicion_char, _ = golpe
-                seleccion = self.textCursor()
-                ya_seleccionada = (
-                    seleccion.hasSelection()
-                    and seleccion.selectionStart() == posicion_char
-                    and seleccion.selectionEnd() == posicion_char + 1
-                )
-                if not ya_seleccionada:
-                    # Primer clic: selecciona la imagen y muestra el marco
-                    # con manijas (lista para arrastrar, cortar o borrar).
-                    cursor = QTextCursor(self.document())
-                    cursor.setPosition(posicion_char)
-                    cursor.setPosition(posicion_char + 1,
-                                       QTextCursor.MoveMode.KeepAnchor)
-                    self.setTextCursor(cursor)
-                    self._imagen_seleccionada = posicion_char
-                    self.viewport().update()
-                    return
-                # Si ya estaba seleccionada, el clic sigue su curso normal:
-                # QTextEdit inicia el arrastre de la selección.
+                self._seleccionar(golpe)
+                self._presion = {
+                    "punto": QPointF(punto),
+                    "rect": self._rect_seleccion(),
+                    "antes": self.imagenes_libres.a_lista(),
+                }
+                return
+            if self._sel is not None:
+                self._deseleccionar()
         super().mousePressEvent(evento)
 
     def mouseMoveEvent(self, evento) -> None:
+        punto = evento.position()
         if self._trazo_en_curso is not None:
-            self._trazo_en_curso.puntos.append(
-                self._a_coords_documento(evento.position())
-            )
+            self._trazo_en_curso.puntos.append(self._a_coords_documento(punto))
             self.viewport().update()
             return
         if self._redimension is not None:
-            self._actualizar_redimension(evento.position().toPoint())
+            libre = bool(evento.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self._actualizar_redimension(punto, libre)
+            return
+        if self._presion is not None and evento.buttons() & Qt.MouseButton.LeftButton:
+            if self._arrastre_img is None:
+                delta = punto - self._presion["punto"]
+                if abs(delta.x()) + abs(delta.y()) < UMBRAL_ARRASTRE \
+                        or self._presion["rect"] is None:
+                    return
+                self._arrastre_img = {}
+                self.barra_imagen.hide()
+                self.viewport().setCursor(Qt.CursorShape.SizeAllCursor)
+            self._actualizar_arrastre(punto)
             return
         if self._arrastrando_sangria:
-            x_doc = evento.position().x() + self.horizontalScrollBar().value()
+            x_doc = punto.x() + self.horizontalScrollBar().value()
             self.hoja.fijar_sangria(x_doc - MARGEN_DOCUMENTO)
             self.viewport().update()
             return
         if self._arrastre_forma is not None and self._forma_seleccionada is not None:
             datos = self._arrastre_forma
-            punto = evento.position()
             if datos["modo"] == "manija":
                 self._forma_seleccionada.mover_manija(
                     datos["manija"], punto.x(), punto.y()
@@ -1068,21 +2064,21 @@ class EditorTexto(QTextEdit):
             return
         # Sin botones apretados: cursor según lo que haya bajo el mouse.
         if not self._lapiz_activo:
-            punto = evento.position()
             cursor_mouse = Qt.CursorShape.IBeamCursor
             manija_forma = self._manija_forma_bajo(punto)
+            manija = self._manija_bajo(punto)
             if self._sobre_linea_margen(punto):
                 cursor_mouse = Qt.CursorShape.SizeHorCursor
             elif manija_forma is not None:
                 cursor_mouse = CURSORES_MANIJA.get(
                     manija_forma, Qt.CursorShape.CrossCursor
                 )
+            elif manija is not None:
+                cursor_mouse = CURSORES_MANIJA[manija]
             elif self._forma_bajo(punto) is not None:
                 cursor_mouse = Qt.CursorShape.SizeAllCursor
-            elif self._imagen_seleccionada is not None:
-                manija = self._manija_bajo(punto.toPoint())
-                if manija is not None:
-                    cursor_mouse = CURSORES_MANIJA[manija]
+            elif self._imagen_en(punto) is not None:
+                cursor_mouse = Qt.CursorShape.SizeAllCursor
             self.viewport().setCursor(cursor_mouse)
         super().mouseMoveEvent(evento)
 
@@ -1094,6 +2090,13 @@ class EditorTexto(QTextEdit):
             return
         if self._redimension is not None:
             self._terminar_redimension()
+            return
+        if self._presion is not None:
+            if self._arrastre_img is not None:
+                self._terminar_arrastre()
+            self._presion = None
+            self._arrastre_img = None
+            self._timer_barra.start()
             return
         if self._arrastrando_sangria:
             self._arrastrando_sangria = False
@@ -1111,41 +2114,52 @@ class EditorTexto(QTextEdit):
     def mouseDoubleClickEvent(self, evento) -> None:
         if self._lapiz_activo:
             return
-        forma = self._forma_bajo(evento.position())
+        punto = evento.position()
+        forma = self._forma_bajo(punto)
         if forma is not None and forma.tipo == "texto":
             self.forma_texto_doble_clic.emit(forma)
             return
-        golpe = self._imagen_bajo(evento.position().toPoint())
+        golpe = self._imagen_en(punto)
         if golpe is not None:
-            posicion_char, formato = golpe
-            self.imagen_doble_clic.emit(posicion_char + 1, formato)
+            self._presion = None
+            self._seleccionar(golpe)
+            if golpe["tipo"] == "texto":
+                formato = self._formato_imagen_en(golpe["pos"])
+                self.imagen_doble_clic.emit(golpe["pos"] + 1, formato)
+            else:
+                self.pedir_tamano_imagen.emit()
             return
         super().mouseDoubleClickEvent(evento)
 
     # ------------------------------------------------------------------
-    # Portapapeles y arrastre
+    # Portapapeles y arrastre de archivos
     # ------------------------------------------------------------------
 
     def canInsertFromMimeData(self, source) -> bool:
         return source.hasImage() or source.hasUrls() or super().canInsertFromMimeData(source)
 
     def insertFromMimeData(self, source) -> None:
+        """Pegar / soltar. Lo que no entra en la hoja sigue en la siguiente
+        (y en las que hagan falta); todo es un solo paso de deshacer."""
         if source.hasImage():
             self.insertar_imagen(QImage(source.imageData()))
             return
-        if source.hasUrls():
-            urls_imagen = [
-                u for u in source.urls()
-                if u.isLocalFile() and u.toLocalFile().lower().endswith(EXTENSIONES_IMAGEN)
-            ]
-            if urls_imagen:
-                for url in urls_imagen:
-                    self.insertar_imagen(QImage(url.toLocalFile()))
-                return
-        desbordaba = self.desborda()
-        super().insertFromMimeData(source)
-        # Un pegado que no entra en la hoja se rechaza entero (el pegado
-        # es un solo paso de deshacer, así que undo lo revierte exacto).
-        if not desbordaba and self.desborda():
-            self.undo()
-            self.contenido_no_cabe.emit()
+        urls_imagen = [
+            u for u in source.urls()
+            if u.isLocalFile() and u.toLocalFile().lower().endswith(EXTENSIONES_IMAGEN)
+        ] if source.hasUrls() else []
+        if urls_imagen:
+            for url in urls_imagen:
+                imagen = QImage(url.toLocalFile())
+                if not imagen.isNull():
+                    self.insertar_imagen(imagen)
+            return
+        cursor = QTextCursor(self.document())
+        cursor.beginEditBlock()
+        try:
+            super().insertFromMimeData(source)
+            self._adoptar_recursos()
+        finally:
+            cursor.endEditBlock()
+        self._corrida = None
+        self._reflujar_al_terminar(seguir_caret=True)

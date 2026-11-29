@@ -91,12 +91,12 @@ def main() -> None:
     centro = QPoint((r1.left() + r2.left()) // 2, (r1.top() + r1.bottom()) // 2)
     QTest.mouseClick(editor.viewport(), Qt.MouseButton.LeftButton,
                      Qt.KeyboardModifier.NoModifier, centro)
-    rect = editor._rect_imagen_seleccionada()
+    rect = editor._rect_seleccion()
     assert rect is not None, "la imagen seleccionada no tiene marco"
     assert (rect.width(), rect.height()) == (120, 60), \
         f"rect inesperado: {rect.width()}x{rect.height()}"
-    esquina = rect.bottomRight()
-    destino = QPoint(rect.left() + 180, esquina.y() + 50)
+    esquina = rect.bottomRight().toPoint()
+    destino = QPoint(round(rect.left()) + 180, round(rect.top()) + 90)
     QTest.mousePress(editor.viewport(), Qt.MouseButton.LeftButton,
                      Qt.KeyboardModifier.NoModifier, esquina)
     assert editor._redimension is not None, "el clic en la manija no inició la redimensión"

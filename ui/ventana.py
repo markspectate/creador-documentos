@@ -3,7 +3,8 @@
 El documento es una lista de hojas independientes (EditorTexto), apiladas
 en una grilla de 1 columna (o 2 con el botón ◫, estilo cuaderno abierto)
 dentro de un QScrollArea. Scrollear hasta el final agrega hojas nuevas; al
-llenarse una hoja escribiendo, el cursor sigue solo en la siguiente.
+llenarse una hoja (escribiendo, pegando o insertando), lo que no entra
+sigue en la siguiente, en cascada; Ctrl+Z lo deshace en todas a la vez.
 
 La barra tiene solo lo pedido: estilo de párrafo (título/subtítulos),
 fuente, tamaño, negrita/cursiva/subrayado, alineación, listas, sangría,
@@ -73,6 +74,11 @@ class VentanaPrincipal(QMainWindow):
         # setHtml dispara contentsChanged: sin este guardia, la carga de
         # un archivo intercalaría hojas en blanco entre las guardadas.
         self._cargando = False
+        # Desborde en curso entre hojas (para deshacerlo de una vez):
+        # {"pasos": {hoja: pasos de deshacer}, "creadas": [...], "origen",
+        #  "listo"}, o None. _profundidad_flujo > 0 durante la cascada.
+        self._flujo: dict | None = None
+        self._profundidad_flujo = 0
 
         # Cuaderno: grilla de hojas dentro de un área con scroll
         self.contenedor = QWidget()
@@ -301,20 +307,27 @@ class VentanaPrincipal(QMainWindow):
         pagina.viewport().installEventFilter(self)
 
         pagina.imagen_doble_clic.connect(self._imagen_doble_clic)
+        pagina.pedir_tamano_imagen.connect(self._tamano_imagen)
         pagina.forma_texto_doble_clic.connect(self._editar_forma_texto)
         pagina.cursorPositionChanged.connect(self._sincronizar_barra)
-        pagina.continuar_en_siguiente.connect(self._continuar_en_siguiente)
-        pagina.contenido_no_cabe.connect(lambda: self.statusBar().showMessage(
-            "Eso no entra en la hoja: probá en la siguiente.", 5000
-        ))
+        pagina.flujo_activo = True
+        pagina.desborde.connect(self._recibir_desborde)
+        pagina.deshacer_grupo = self._deshacer_grupo
         pagina.sangria_cambiada.connect(self._aplicar_hoja)
         pagina.gestionar_hoja.connect(self._gestionar_hoja)
         pagina.document().modificationChanged.connect(
             lambda _: self._actualizar_titulo()
         )
         pagina.document().contentsChanged.connect(self._asegurar_paginas)
+        pagina.document().contentsChanged.connect(
+            lambda: None if self._cargando else pagina.programar_revision()
+        )
 
         self.paginas.append(pagina)
+        # Hojas que agrega un desborde en curso (también las del final que
+        # suma _asegurar_paginas): si se deshace, se quitan.
+        if self._flujo is not None and not self._flujo["listo"]:
+            self._flujo["creadas"].append(pagina)
         fila, columna = divmod(len(self.paginas) - 1, self.columnas)
         self.grilla.addWidget(pagina, fila, columna + 1)
         return pagina
@@ -369,24 +382,102 @@ class VentanaPrincipal(QMainWindow):
             self._agregar_pagina()
         self._reordenar_grilla()
 
-    def _continuar_en_siguiente(self, texto: str) -> None:
-        """La hoja emisora se llenó tipeando: el cursor (y lo tipeado que
-        no entró) siguen en la hoja siguiente."""
-        pagina = self.sender()
-        indice = self.paginas.index(pagina)
-        if indice + 1 >= len(self.paginas):
-            self._agregar_pagina()
-            self._reordenar_grilla()
-        siguiente = self.paginas[indice + 1]
-        formato = pagina.currentCharFormat()
-        siguiente.setFocus()
-        cursor = siguiente.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        siguiente.setTextCursor(cursor)
-        siguiente.setCurrentCharFormat(formato)
-        if texto:
-            siguiente.textCursor().insertText(texto)
-        self.area.ensureWidgetVisible(siguiente, 50, 120)
+    # ------------------------------------------------------------------
+    # Desborde: lo que no entra en una hoja sigue en la siguiente
+    # ------------------------------------------------------------------
+
+    def _pagina_para_desborde(self, indice: int) -> tuple[EditorTexto, bool]:
+        """Hoja que recibe lo que desborda de la hoja `indice`: la
+        siguiente, salvo que tenga dibujos, formas, imágenes libres o una
+        página de PDF de fondo (quedarían desacomodados si su texto baja);
+        en ese caso, o si no
+        hay siguiente, se intercala una hoja nueva. Devuelve (hoja, creada)."""
+        if indice + 1 < len(self.paginas):
+            siguiente = self.paginas[indice + 1]
+            if not (siguiente.trazos.hay_trazos() or siguiente.formas.hay_formas()
+                    or siguiente.imagenes_libres.hay()
+                    or siguiente.fondo_pdf is not None):
+                return siguiente, False
+        self._cargando = True
+        try:
+            nueva = self._agregar_pagina()
+            self.paginas.insert(indice + 1, self.paginas.pop())
+        finally:
+            self._cargando = False
+        self._reordenar_grilla()
+        return nueva, True
+
+    def _recibir_desborde(self, paquete, desplazamiento: int) -> None:
+        """Una hoja cortó lo que no le entra: va al principio de la
+        siguiente (que puede desbordar a su vez, en cascada). Si el cursor
+        estaba en lo cortado, sigue escribiendo allá."""
+        origen = self.sender()
+        if origen not in self.paginas:
+            return
+        nueva = self._profundidad_flujo == 0
+        if nueva:
+            self._flujo = {"pasos": {}, "creadas": [], "origen": origen,
+                           "listo": False}
+        flujo = self._flujo
+        flujo["pasos"][origen] = None
+        destino, _creada = self._pagina_para_desborde(self.paginas.index(origen))
+        flujo["pasos"][destino] = None
+        if desplazamiento >= 0:
+            destino.setFocus()
+            self._editor_con_foco = destino
+        self._profundidad_flujo += 1
+        try:
+            destino.recibir_al_principio(paquete, desplazamiento)
+        finally:
+            self._profundidad_flujo -= 1
+        if nueva:
+            # Al terminar la operación (bloques de edición cerrados) se
+            # anota cuántos pasos de deshacer tiene cada hoja tocada.
+            QTimer.singleShot(0, lambda f=flujo: self._cerrar_flujo(f))
+
+    def _cerrar_flujo(self, flujo: dict) -> None:
+        for pagina in list(flujo["pasos"]):
+            if pagina in self.paginas:
+                flujo["pasos"][pagina] = pagina.document().availableUndoSteps()
+        flujo["listo"] = True
+        # Lleva la vista hasta donde quedó el cursor.
+        pagina = self._editor_con_foco
+        if pagina in self.paginas:
+            self.contenedor.layout().activate()
+            rect = pagina.cursorRect()
+            punto = pagina.viewport().mapTo(self.contenedor, rect.center())
+            self.area.ensureVisible(punto.x(), punto.y(), 80, 160)
+
+    def _deshacer_grupo(self, pagina: EditorTexto) -> bool:
+        """Ctrl+Z justo después de un desborde: se deshace en todas las
+        hojas que tocó (y se quitan las hojas que creó, ya vacías). False
+        si el último paso de `pagina` no es ese desborde."""
+        flujo = self._flujo
+        if flujo is None or not flujo["listo"] or pagina not in flujo["pasos"]:
+            return False
+        vivas = {p: n for p, n in flujo["pasos"].items() if p in self.paginas}
+        if any(p.document().availableUndoSteps() != n for p, n in vivas.items()):
+            self._flujo = None  # después hubo otras ediciones
+            return False
+        self._flujo = None
+        for p in vivas:
+            p.deshacer_local()
+        self._cargando = True
+        try:
+            for p in flujo["creadas"]:
+                if p in self.paginas and documento.pagina_vacia(p):
+                    self.grilla.removeWidget(p)
+                    self.paginas.remove(p)
+                    p.deleteLater()
+        finally:
+            self._cargando = False
+        self._asegurar_paginas()
+        self._reordenar_grilla()
+        origen = flujo["origen"]
+        if origen in self.paginas:
+            origen.setFocus()
+            self._editor_con_foco = origen
+        return True
 
     def _gestionar_hoja(self, accion: str) -> None:
         """Clic derecho en una hoja: insertar antes/después, duplicar o
@@ -437,6 +528,7 @@ class VentanaPrincipal(QMainWindow):
             destino.trazos.cargar_lista(origen.trazos.a_lista())
             destino.formas.cargar_lista(origen.formas.a_lista())
             destino.fijar_fondo(origen.fondo_pdf)
+            destino.imagenes_libres.cargar_lista(origen.imagenes_libres.a_lista())
         finally:
             destino.conversion_inline = True
 
@@ -562,7 +654,7 @@ class VentanaPrincipal(QMainWindow):
         deshacer = QAction("Deshacer", self, shortcut=QKeySequence.StandardKey.Undo)
         deshacer.triggered.connect(lambda: self._editor_activo().deshacer())
         rehacer = QAction("Rehacer", self, shortcut=QKeySequence.StandardKey.Redo)
-        rehacer.triggered.connect(lambda: self._editor_activo().redo())
+        rehacer.triggered.connect(lambda: self._editor_activo().rehacer())
         menu_edicion.addAction(deshacer)
         menu_edicion.addAction(rehacer)
         menu_edicion.addSeparator()
@@ -1153,12 +1245,18 @@ class VentanaPrincipal(QMainWindow):
             self._insertar_formula(latex, reemplazar_en=posicion, pagina=pagina)
             return
 
-        ancho = int(formato.width()) or 200
-        alto = int(formato.height()) or 200
-        dialogo = DialogoImagen(ancho, alto, self)
+        self._tamano_imagen(pagina)
+
+    def _tamano_imagen(self, pagina: EditorTexto | None = None) -> None:
+        """Diálogo de tamaño exacto para la imagen seleccionada de la hoja."""
+        if not isinstance(pagina, EditorTexto):
+            pagina = self.sender()
+        tamano = pagina.tamano_imagen_seleccionada()
+        if tamano is None:
+            return
+        dialogo = DialogoImagen(*tamano, self)
         if dialogo.exec() == DialogoImagen.DialogCode.Accepted:
-            nuevo_ancho, nuevo_alto = dialogo.tamano()
-            pagina.redimensionar_imagen(posicion, formato, nuevo_ancho, nuevo_alto)
+            pagina.aplicar_tamano_seleccion(*dialogo.tamano())
 
     def _borrar_trazos(self) -> None:
         if any(p.trazos.hay_trazos() for p in self.paginas):
@@ -1239,6 +1337,7 @@ class VentanaPrincipal(QMainWindow):
                     pagina.trazos.cargar_lista(datos_pagina["trazos"])
                     pagina.formas.cargar_lista(datos_pagina["formas"])
                     pagina.fijar_fondo(datos_pagina.get("fondo"))
+                    pagina.imagenes_libres.cargar_lista(datos_pagina.get("imagenes", []))
                 finally:
                     pagina.conversion_inline = True
         finally:
