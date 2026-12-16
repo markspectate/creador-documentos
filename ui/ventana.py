@@ -1348,6 +1348,11 @@ class VentanaPrincipal(QMainWindow):
         self._reordenar_grilla()
         self.ruta_actual = ruta
         self._marcar_guardado()
+        # Una hoja que ya venía pasada (guardada así, o de otra versión)
+        # reparte lo que no entra en las siguientes; si algo se mueve, el
+        # documento queda como modificado.
+        for pagina in self.paginas:
+            pagina.programar_revision()
 
     def abrir_pdf(self, ruta: str | None = None) -> None:
         """Importa un PDF: cada página queda como fondo de una hoja, lista

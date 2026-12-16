@@ -14,7 +14,12 @@ import math
 from dataclasses import dataclass
 
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PySide6.QtGui import (
+    QAbstractTextDocumentLayout, QColor, QFont, QImage, QPainter, QPalette,
+    QPen, QPolygonF, QTextDocument,
+)
+
+from core import fuentes
 
 # etiqueta del menú -> (tipo interno, ancho y alto al insertar)
 CATALOGO = {
@@ -148,17 +153,44 @@ class ModeloFormas:
         self.formas = [Forma.desde_dict(d) for d in datos]
 
 
+_DISPOSITIVO_96_DPI = None
+
+
+def _dispositivo_96_dpi() -> QImage:
+    """Imagen de 96 dpi para diagramar el cuadro de texto siempre igual,
+    pinte sobre la pantalla o sobre la impresora (el painter escala)."""
+    global _DISPOSITIVO_96_DPI
+    if _DISPOSITIVO_96_DPI is None:
+        _DISPOSITIVO_96_DPI = QImage(1, 1, QImage.Format.Format_ARGB32)
+        puntos_por_metro = round(96 / 0.0254)
+        _DISPOSITIVO_96_DPI.setDotsPerMeterX(puntos_por_metro)
+        _DISPOSITIVO_96_DPI.setDotsPerMeterY(puntos_por_metro)
+    return _DISPOSITIVO_96_DPI
+
+
+def _dibujar_texto(painter: QPainter, forma: Forma) -> None:
+    """Mismo código para pantalla y PDF: fuente fija del editor y
+    diagramado a 96 dpi, así los renglones cortan igual en los dos."""
+    documento = QTextDocument()
+    documento.setDocumentMargin(0)
+    documento.documentLayout().setPaintDevice(_dispositivo_96_dpi())
+    fuente = QFont(fuentes.FUENTE_POR_DEFECTO)
+    fuente.setPointSizeF(TAMANO_LETRA_TEXTO)
+    documento.setDefaultFont(fuente)
+    documento.setPlainText(forma.texto)
+    caja = forma.caja()
+    documento.setTextWidth(caja.width())
+    contexto = QAbstractTextDocumentLayout.PaintContext()
+    contexto.palette.setColor(QPalette.ColorRole.Text, QColor(forma.color))
+    painter.save()
+    painter.translate(caja.topLeft())
+    documento.documentLayout().draw(painter, contexto)
+    painter.restore()
+
+
 def dibujar_forma(painter: QPainter, forma: Forma) -> None:
     if forma.tipo == "texto":
-        painter.setPen(QPen(QColor(forma.color)))
-        fuente = painter.font()
-        fuente.setPointSizeF(TAMANO_LETRA_TEXTO)
-        painter.setFont(fuente)
-        painter.drawText(
-            forma.caja(),
-            int(Qt.TextFlag.TextWordWrap.value) | int(Qt.AlignmentFlag.AlignLeft.value),
-            forma.texto,
-        )
+        _dibujar_texto(painter, forma)
         return
     painter.setPen(QPen(QColor(forma.color), GROSOR_FORMA,
                         Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,

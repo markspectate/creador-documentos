@@ -612,7 +612,9 @@ class EditorTexto(QTextEdit):
 
     def _pintar_aviso_desborde(self, painter: QPainter) -> None:
         """Triángulo rojo abajo a la derecha cuando hay contenido que no
-        entra y no se puede partir (lo que no entra no sale en el PDF)."""
+        entra y no se puede partir (una imagen más alta que la hoja): en el
+        PDF ocupa el margen de abajo y se corta en el borde del papel. Al
+        abrir un .cdoc, lo que sí se puede partir se reparte solo."""
         if not self.desborda():
             return
         ancho = self.viewport().width()

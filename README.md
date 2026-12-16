@@ -51,10 +51,10 @@ En Windows: `.venv\Scripts\python main.py` (o el `.bat` del paso 6 de la guía).
 | Cuaderno abierto | Botón ◫: dos hojas por fila (1‑2 arriba, 3‑4 abajo, …), todas editables e independientes |
 | Hojas nuevas | Se agregan solas: al escribir en la última hoja y al scrollear hasta el fondo |
 | Personalizar la barra | Botón ⚙ (al final de la barra): tildá/destildá grupos enteros (fuente, listas, imagen…) para dejar solo lo que usás. Se recuerda entre sesiones (`~/.config/creador-documentos/config.json`); los atajos de teclado siguen andando aunque el grupo esté oculto |
-| Hoja llena | Lo que no entra (al tipear, pegar, insertar una imagen o código, agrandar algo) pasa al principio de la hoja siguiente, renglón por renglón, y el cursor lo acompaña. Si la hoja siguiente tiene dibujos, formas, imágenes libres o una página de PDF importada, se intercala una hoja nueva para no desacomodarlos. Un Ctrl+Z deshace todo el movimiento. El triángulo rojo queda solo para lo que no se puede partir (una imagen más alta que la hoja) |
+| Hoja llena | Lo que no entra (al tipear, pegar, insertar una imagen o código, agrandar algo) pasa al principio de la hoja siguiente, renglón por renglón, y el cursor lo acompaña. Si la hoja siguiente tiene dibujos, formas, imágenes libres o una página de PDF importada, se intercala una hoja nueva para no desacomodarlos. Un Ctrl+Z deshace todo el movimiento. Al abrir un `.cdoc` que tenga una hoja pasada (guardado con una versión anterior), lo que sobra se reparte igual. El triángulo rojo queda solo para lo que no se puede partir (una imagen más alta que la hoja): en el PDF ocupa el margen de abajo y se corta en el borde del papel |
 | Fórmulas LaTeX | Botón ∑ (el código va entre llaves `{{ }}`, con vista previa y plantillas) o escribir `{{fórmula}}` directo en el texto; doble clic para reeditar |
 | Bloques de código | Botón `</>` (SQL, Python, C++ o JavaScript) o, estilo Obsidian, escribir directo en la hoja una línea <code>```python</code> (o sql, cpp, js), el código y una línea <code>```</code>: se convierte al cerrar el cerco (Ctrl+Z lo revierte). Colores clásicos del tema claro de VS Code, horneados como formato de texto: se guardan en el `.cdoc` y salen en el PDF y el DOCX |
-| Formas | Botón △: cuadrado, rectángulo, triángulo, flecha, línea o **cuadro de texto** flotantes (no anclados al texto): se insertan en el centro y se arrastran a cualquier parte de la hoja. Clic en el contorno selecciona (manijas para redimensionar o mover extremos), flechas del teclado la mueven fino, Supr la borra; doble clic en un cuadro de texto lo reedita. Colores negro/rojo/azul en el mismo menú. Se exportan al PDF, no al DOCX |
+| Formas | Botón △: cuadrado, rectángulo, triángulo, flecha, línea o **cuadro de texto** flotantes (no anclados al texto): se insertan en el centro y se arrastran a cualquier parte de la hoja. Clic en el contorno selecciona (manijas para redimensionar o mover extremos), flechas del teclado la mueven fino, Supr la borra; doble clic en un cuadro de texto lo reedita (letra Arial de 10 pt, igual en pantalla y en el PDF). Colores negro/rojo/azul en el mismo menú. Se pueden dibujar también sobre el margen de la hoja, y así salen en el PDF. Se exportan al PDF, no al DOCX |
 | Gestión de hojas | Clic derecho sobre una hoja: insertar antes/después, duplicar, eliminar. Cada hoja muestra su número abajo (solo en pantalla) |
 | Buscar | Ctrl+F: busca en todas las hojas, muestra el total y salta a cada coincidencia (Enter/▼ siguiente, ▲ anterior, Esc cierra) |
 | Vista general | Botón ⊞: miniaturas de todo el cuaderno; clic en una hoja para ir, Esc vuelve |
@@ -117,6 +117,9 @@ tests/
   prueba_humo.py          Flujo completo sin abrir ventanas (QT_QPA_PLATFORM=offscreen)
   prueba_interaccion.py   Clics, doble clic y lápiz con mouse simulado (QTest)
   prueba_imagenes_desborde.py  Modos de imagen, arrastres, deshacer y desborde entre hojas
+  prueba_pdf.py           Exporta un cuaderno sintético y mide el PDF con QtPdf
+                          (tamaño de letra px/pt, cuadro de texto, formas en el
+                          margen, hoja pasada al abrir)
 ```
 
 ### Cómo extender

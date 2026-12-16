@@ -4,11 +4,15 @@ Una hoja del cuaderno = una página A4 con márgenes de 2,5 cm. Cada página
 lleva su patrón de hoja (rayas/cuadrícula/margen de cuaderno) de borde a
 borde, el texto de esa hoja y sus trazos del lápiz encima. Como el editor
 usa el mismo ancho de contenido que la hoja (core.editor.ANCHO_CONTENIDO),
-lo que se ve en pantalla cae en el PDF donde se dibujó, salvo pequeños
-corrimientos por re-diagramado a la resolución de la impresora.
+lo que se ve en pantalla cae en el PDF donde se dibujó: el texto se
+diagrama en unidades del editor (como en pantalla, así los renglones
+cortan igual y los tamaños en px valen lo mismo que en pt) y solo el
+painter escala a la resolución de la impresora. Texto, formas, trazos e
+imágenes libres se recortan al papel, no al área de texto: en pantalla se
+puede dibujar sobre el margen.
 """
 
-from PySide6.QtCore import QMarginsF, QRectF, QSizeF, QUrl
+from PySide6.QtCore import QMarginsF, QRectF, QUrl
 from PySide6.QtGui import (
     QAbstractTextDocumentLayout, QColor, QImage, QPageLayout, QPageSize,
     QPainter, QPalette, QTextDocument,
@@ -47,7 +51,6 @@ class ExportadorPDF(Exportador):
         rect_pagina = impresora.pageLayout().paintRectPixels(impresora.resolution())
         rect_papel = impresora.pageLayout().fullRectPixels(impresora.resolution())
         ancho_dev = float(rect_pagina.width())
-        alto_dev = float(rect_pagina.height())
         escala = ancho_dev / ANCHO_CONTENIDO
 
         # Extensión del papel completo (con márgenes) en unidades del
@@ -56,9 +59,11 @@ class ExportadorPDF(Exportador):
         papel_der = (rect_papel.right() - rect_pagina.left()) / escala
         papel_arr = (rect_papel.top() - rect_pagina.top()) / escala
         papel_aba = (rect_papel.bottom() - rect_pagina.top()) / escala
+        papel = QRectF(papel_izq, papel_arr,
+                       papel_der - papel_izq, papel_aba - papel_arr)
 
         hoja = paginas[0].hoja
-        sangria_dev = hoja.sangria * escala if hoja.margen_cuaderno else 0.0
+        sangria = hoja.sangria if hoja.margen_cuaderno else 0.0
         hubo_desborde = False
 
         for numero, pagina in enumerate(paginas):
@@ -90,7 +95,7 @@ class ExportadorPDF(Exportador):
             # Imágenes detrás del texto (en coords del editor, como el lápiz).
             imagenes_libres = pagina.imagenes_libres
             if imagenes_libres.capa(False):
-                self._dibujar_libres(painter, pagina, False, escala, ancho_dev, alto_dev)
+                self._dibujar_libres(painter, pagina, False, escala, papel)
 
             # clone() no copia los recursos agregados con addResource, así
             # que las imágenes hay que volver a registrarlas en la copia.
@@ -102,9 +107,8 @@ class ExportadorPDF(Exportador):
                     QUrl(nombre),
                     QImage.fromData(datos),
                 )
-            # Margen de cuaderno: los márgenes de marco rompen el layout a
-            # resolución de impresora, así que se quitan del clon y se
-            # compensan con una página más angosta + texto desplazado.
+            # Margen de cuaderno: en vez de márgenes de marco, el clon va sin
+            # márgenes, más angosto y desplazado por la sangría.
             raiz = documento.rootFrame()
             formato_raiz = raiz.frameFormat()
             formato_raiz.setLeftMargin(0)
@@ -113,31 +117,32 @@ class ExportadorPDF(Exportador):
             formato_raiz.setBottomMargin(0)
             raiz.setFrameFormat(formato_raiz)
             documento.setDocumentMargin(0)
-            documento.documentLayout().setPaintDevice(impresora)
+            # Diagramado con los dpi de la pantalla, como en el editor: con
+            # los de la impresora los px no escalan (16px saldría a ~1 pt).
+            documento.documentLayout().setPaintDevice(pagina.viewport())
             # Mismo dibujante que en pantalla (aire alrededor de las
             # imágenes con texto alrededor).
             motor_imagenes.instalar_manejador(documento)
-            documento.setPageSize(QSizeF(ancho_dev - sangria_dev, alto_dev))
+            documento.setTextWidth(ANCHO_CONTENIDO - sangria)
 
             painter.save()
-            painter.translate(sangria_dev, 0)
-            rect = QRectF(0, 0, ancho_dev - sangria_dev, alto_dev)
-            painter.setClipRect(rect)
+            painter.scale(escala, escala)
+            painter.setClipRect(papel)
+            painter.translate(sangria, 0)
             # Contexto con texto negro explícito: sin esto, con un tema
             # oscuro del sistema el PDF saldría con letras blancas.
             contexto = QAbstractTextDocumentLayout.PaintContext()
             contexto.palette.setColor(QPalette.ColorRole.Text, QColor("black"))
-            contexto.clip = rect
             documento.documentLayout().draw(painter, contexto)
             painter.restore()
 
             if imagenes_libres.capa(True):
-                self._dibujar_libres(painter, pagina, True, escala, ancho_dev, alto_dev)
+                self._dibujar_libres(painter, pagina, True, escala, papel)
 
             if pagina.trazos.trazos or pagina.formas.formas:
                 painter.save()
-                painter.setClipRect(QRectF(0, 0, ancho_dev, alto_dev))
                 painter.scale(escala, escala)
+                painter.setClipRect(papel)
                 # De coordenadas del editor (con margen visual interno) a
                 # coordenadas del contenido de la hoja.
                 painter.translate(-MARGEN_DOCUMENTO, -MARGEN_DOCUMENTO)
@@ -149,16 +154,16 @@ class ExportadorPDF(Exportador):
 
         painter.end()
         if hubo_desborde:
-            return ("Alguna hoja tiene contenido que no entra (triángulo "
-                    "rojo): lo que desborda no sale en el PDF.")
+            return ("Alguna hoja tiene algo más alto que la hoja entera "
+                    "(triángulo rojo): en el PDF se corta en el borde del papel.")
         return None
 
     @staticmethod
     def _dibujar_libres(painter, pagina, delante: bool, escala: float,
-                        ancho_dev: float, alto_dev: float) -> None:
+                        papel: QRectF) -> None:
         painter.save()
-        painter.setClipRect(QRectF(0, 0, ancho_dev, alto_dev))
         painter.scale(escala, escala)
+        painter.setClipRect(papel)
         painter.translate(-MARGEN_DOCUMENTO, -MARGEN_DOCUMENTO)
         for imagen in pagina.imagenes_libres.capa(delante):
             datos = pagina.imagen_de_recurso(imagen.nombre)
