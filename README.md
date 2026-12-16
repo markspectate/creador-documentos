@@ -131,3 +131,22 @@ tests/
 
 Aisladas en `.venv` (PySide6, python-docx, matplotlib, pygments). El sistema
 solo aporta las fuentes (Liberation, Carlito y Latin Modern, ya instaladas).
+
+## Equipo donde se desarrolló y probó
+
+El programa **no está hecho a medida de ningún hardware**: no usa la GPU ni
+depende de la potencia del equipo, y las imágenes se adaptan solas a la
+densidad de la pantalla (`devicePixelRatio` / `logicalDpi`). Igual, esta es
+la máquina donde se desarrolló y probó todo, como referencia si algo se ve
+distinto en otra:
+
+| Componente | Detalle | Por qué importa |
+|---|---|---|
+| Equipo | Acer Predator Helios Neo 16 (PHN16-72) | — |
+| Pantalla | 16" 1920×1200 (16:10), 165 Hz, ~98 ppp | La hoja A4 se dibuja con medidas fijas a 96 dpi (794 px de ancho, renglón de 606 px); a ~98 ppp se ve casi en tamaño real. En pantallas más chicas o de menos resolución la hoja ocupa proporcionalmente más |
+| Escala del escritorio | 100 % (GNOME, factor de texto 1.0) | Con escala 125 %/150 % o pantallas HiDPI, Qt agranda la interfaz; las imágenes se redibujan nítidas, pero el resto conviene revisarlo |
+| Sistema | Ubuntu 24.04 LTS, kernel 7.0, GNOME en **X11** | No se probó en Wayland ni en macOS; en Windows 10 se probó la instalación (ver `INSTALACION_WINDOWS.md`) |
+| Procesador | Intel Core i9-14900HX (32 hilos) | La app usa un solo hilo; cualquier equipo moderno alcanza |
+| Memoria | 16 GB RAM | Un `.cdoc` con muchas imágenes o un PDF importado de muchas páginas es lo que más memoria pide |
+| Gráficos | Intel UHD (Raptor Lake) + NVIDIA RTX 4060 Laptop 8 GB | Sin uso: Qt dibuja todo por software (QPainter) |
+| Python / librerías | Python 3.12.3 · PySide6 / Qt 6.11.1 · python-docx 1.2.0 · matplotlib 3.11.0 · Pygments 2.20.0 | Versiones con las que pasan las pruebas de `tests/` |
