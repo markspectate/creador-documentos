@@ -701,6 +701,54 @@ class EditorTexto(QTextEdit):
             return QImage.fromData(datos)
         return super().loadResource(tipo, nombre)
 
+    def pasar_px_a_pt(self) -> None:
+        """Convierte los tamaños de letra en px (texto pegado de la web) a
+        pt: px × 72 / 96. Si quedan px, Qt los usa para dibujar por encima
+        de los pt, y el combo de tamaño y los estilos (que cambian los pt)
+        no harían nada en pantalla. Trabaja sobre los formatos, no sobre el
+        HTML, para no tocar código pegado que diga "font-size". Las imágenes
+        se saltean. El que llama decide el deshacer (bloque de edición o
+        deshacer desactivado)."""
+        px = QTextFormat.Property.FontPixelSize
+
+        def a_pt(formato):
+            tamano = formato.intProperty(px)
+            formato.clearProperty(px)
+            formato.setFontPointSize(tamano * 72 / 96)
+            return formato
+
+        documento = self.document()
+        # Primero se junta qué cambiar: aplicar formatos mientras se
+        # recorren los fragmentos invalida el recorrido.
+        bloques, fragmentos = [], []
+        bloque = documento.firstBlock()
+        while bloque.isValid():
+            if bloque.charFormat().hasProperty(px) or bloque.blockFormat().hasProperty(px):
+                bloques.append(bloque.position())
+            iterador = bloque.begin()
+            while not iterador.atEnd():
+                fragmento = iterador.fragment()
+                formato = fragmento.charFormat()
+                if formato.hasProperty(px) and not formato.isImageFormat():
+                    fragmentos.append((fragmento.position(), fragmento.length(),
+                                       a_pt(formato)))
+                iterador += 1
+            bloque = bloque.next()
+        if not bloques and not fragmentos:
+            return
+
+        cursor = QTextCursor(documento)
+        for posicion in bloques:
+            cursor.setPosition(posicion)
+            if cursor.blockCharFormat().hasProperty(px):
+                cursor.setBlockCharFormat(a_pt(cursor.blockCharFormat()))
+            if cursor.blockFormat().hasProperty(px):
+                cursor.setBlockFormat(a_pt(cursor.blockFormat()))
+        for posicion, largo, formato in fragmentos:
+            cursor.setPosition(posicion)
+            cursor.setPosition(posicion + largo, QTextCursor.MoveMode.KeepAnchor)
+            cursor.setCharFormat(formato)
+
     def _adoptar_recursos(self, html: str | None = None) -> None:
         """Registra en esta hoja las imágenes de otras hojas que aparecen
         en `html` (por defecto, el de esta hoja)."""
@@ -2161,6 +2209,7 @@ class EditorTexto(QTextEdit):
         try:
             super().insertFromMimeData(source)
             self._adoptar_recursos()
+            self.pasar_px_a_pt()
         finally:
             cursor.endEditBlock()
         self._corrida = None

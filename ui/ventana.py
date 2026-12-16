@@ -1334,6 +1334,11 @@ class VentanaPrincipal(QMainWindow):
                     for nombre, contenido in datos_pagina["recursos"].items():
                         pagina.registrar_recurso(nombre, contenido)
                     pagina.setHtml(datos_pagina["html"])
+                    # Tamaños en px (pegados de la web) a pt, sin dejar un
+                    # paso de deshacer que vuelva a los px.
+                    pagina.document().setUndoRedoEnabled(False)
+                    pagina.pasar_px_a_pt()
+                    pagina.document().setUndoRedoEnabled(True)
                     pagina.trazos.cargar_lista(datos_pagina["trazos"])
                     pagina.formas.cargar_lista(datos_pagina["formas"])
                     pagina.fijar_fondo(datos_pagina.get("fondo"))

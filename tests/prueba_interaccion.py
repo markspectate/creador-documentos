@@ -3,6 +3,7 @@
 Ejecutar:  QT_QPA_PLATFORM=offscreen .venv/bin/python tests/prueba_interaccion.py
 """
 
+import json
 import os
 import sys
 
@@ -17,12 +18,100 @@ preferencias.RUTA = os.path.join(tempfile.mkdtemp(prefix="creador-prefs-"),
 modulo_documento.RUTA_RECUPERACION = os.path.join(
     os.path.dirname(preferencias.RUTA), "recuperacion.cdoc")
 
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QColor, QImage
+from PySide6.QtCore import QMimeData, QPoint, Qt
+from PySide6.QtGui import QColor, QImage, QTextCursor, QTextFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from core import documento
 from ui.ventana import VentanaPrincipal
+
+
+def _alto_renglon(pagina, texto: str) -> float:
+    bloque = pagina.document().findBlock(pagina.toPlainText().index(texto))
+    return bloque.layout().lineAt(0).height()
+
+
+def _formato_de(pagina, texto: str):
+    cursor = QTextCursor(pagina.document())
+    cursor.setPosition(pagina.toPlainText().index(texto) + 1)
+    return cursor.charFormat()
+
+
+def probar_tamanos_px(app) -> None:
+    """Texto con tamaño en px (pegado de la web): se pasa a pt al abrir y
+    al pegar, así el combo de tamaño y los estilos lo pueden cambiar."""
+    carpeta = tempfile.mkdtemp(prefix="creador-px-")
+    ruta = os.path.join(carpeta, "px.cdoc")
+    # El <body> como lo escribe la app al guardar: con él, el texto en px
+    # queda con pt y px a la vez al abrir (el caso que fallaba).
+    html = ('<html><body style=" font-family:\'Arial\'; font-size:12pt; '
+            'font-weight:400; font-style:normal;"><p>Renglón normal</p>'
+            '<p><span style="font-size:16px">Texto de 16px</span></p>'
+            '</body></html>')
+    with open(ruta, "w", encoding="utf-8") as archivo:
+        json.dump({"version": 2, "hoja": {}, "paginas": [
+            {"html": html, "recursos": {}, "trazos": [], "formas": []}]},
+            archivo, ensure_ascii=False)
+
+    ventana = VentanaPrincipal()
+    ventana.show()
+    ventana.paleta.hide()
+    ventana.abrir_archivo(ruta)
+    for _ in range(5):
+        app.processEvents()
+    assert not ventana._modificado(), \
+        "abrir un .cdoc con px lo marcó como modificado sin mover nada"
+    print("OK  abrir un .cdoc con texto en px no lo marca como modificado")
+
+    # Elegir 24 en el combo: el renglón crece en el momento
+    pagina = ventana.paginas[0]
+    alto_antes = _alto_renglon(pagina, "Texto de 16px")
+    cursor = pagina.textCursor()
+    cursor.setPosition(pagina.toPlainText().index("Texto de 16px"))
+    cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock,
+                        QTextCursor.MoveMode.KeepAnchor)
+    pagina.setTextCursor(cursor)
+    ventana._editor_con_foco = pagina
+    ventana.combo_tamano.setCurrentText("24")
+    ventana._tamano_elegido(0)
+    app.processEvents()
+    alto_despues = _alto_renglon(pagina, "Texto de 16px")
+    assert alto_despues > alto_antes * 1.4, \
+        f"elegir 24 no cambió el renglón en pantalla ({alto_antes} → {alto_despues})"
+    # ... y queda igual al guardar y reabrir
+    documento.guardar(ruta, ventana.paginas, ventana.modelo_hoja)
+    ventana.abrir_archivo(ruta)
+    for _ in range(5):
+        app.processEvents()
+    alto_reabierto = _alto_renglon(ventana.paginas[0], "Texto de 16px")
+    assert abs(alto_reabierto - alto_despues) < 1, \
+        f"al reabrir cambió el tamaño ({alto_despues} → {alto_reabierto})"
+    print(f"OK  texto de 16px de un .cdoc: elegir 24 lo agranda en el momento "
+          f"({alto_antes:g} → {alto_despues:g} px) y se mantiene al reabrir")
+
+    # Pegar un texto de 22px: queda en 16,5 pt y un Ctrl+Z lo saca
+    pagina = ventana.paginas[0]
+    cursor = pagina.textCursor()
+    cursor.movePosition(QTextCursor.MoveOperation.End)
+    pagina.setTextCursor(cursor)
+    texto_antes = pagina.toPlainText()
+    mime = QMimeData()
+    mime.setHtml('<p><span style="font-size:22px">Pegado de 22px</span></p>')
+    pagina.insertFromMimeData(mime)
+    app.processEvents()
+    formato = _formato_de(pagina, "Pegado de 22px")
+    px = formato.intProperty(QTextFormat.Property.FontPixelSize)
+    assert not px and formato.fontPointSize() == 16.5, \
+        f"el pegado de 22px quedó con px={px}, pt={formato.fontPointSize()}"
+    pagina.deshacer()
+    app.processEvents()
+    assert pagina.toPlainText() == texto_antes, \
+        f"un Ctrl+Z no sacó el pegado: {pagina.toPlainText()!r}"
+    print("OK  pegar texto de 22px lo deja en 16,5 pt y un Ctrl+Z lo saca")
+
+    ventana._marcar_guardado()
+    ventana.close()
 
 
 def main() -> None:
@@ -527,6 +616,8 @@ def main() -> None:
     ventana.accion_paleta.setChecked(True)
     assert paleta.isVisible(), "🎛 no volvió a mostrar la paleta"
     print("OK  paleta flotante: clic aplica, arrastre mueve sin clic, 🎛 alterna")
+
+    probar_tamanos_px(app)
 
     print("\nTodo en orden.")
 
