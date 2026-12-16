@@ -49,10 +49,12 @@ def probar_tamanos_px(app) -> None:
             'font-weight:400; font-style:normal;"><p>Renglón normal</p>'
             '<p><span style="font-size:16px">Texto de 16px</span></p>'
             '</body></html>')
-    with open(ruta, "w", encoding="utf-8") as archivo:
-        json.dump({"version": 2, "hoja": {}, "paginas": [
-            {"html": html, "recursos": {}, "trazos": [], "formas": []}]},
-            archivo, ensure_ascii=False)
+    ruta_estilo = os.path.join(carpeta, "px-estilo.cdoc")
+    for destino in (ruta, ruta_estilo):
+        with open(destino, "w", encoding="utf-8") as archivo:
+            json.dump({"version": 2, "hoja": {}, "paginas": [
+                {"html": html, "recursos": {}, "trazos": [], "formas": []}]},
+                archivo, ensure_ascii=False)
 
     ventana = VentanaPrincipal()
     ventana.show()
@@ -109,6 +111,24 @@ def probar_tamanos_px(app) -> None:
     assert pagina.toPlainText() == texto_antes, \
         f"un Ctrl+Z no sacó el pegado: {pagina.toPlainText()!r}"
     print("OK  pegar texto de 22px lo deja en 16,5 pt y un Ctrl+Z lo saca")
+
+    # Aplicar el estilo "Título" al texto de 16px: crece en el momento
+    ventana.abrir_archivo(ruta_estilo)
+    for _ in range(5):
+        app.processEvents()
+    pagina = ventana.paginas[0]
+    alto_antes = _alto_renglon(pagina, "Texto de 16px")
+    cursor = pagina.textCursor()
+    cursor.setPosition(pagina.toPlainText().index("Texto de 16px") + 1)
+    pagina.setTextCursor(cursor)
+    ventana._editor_con_foco = pagina
+    ventana._aplicar_estilo("Título")
+    app.processEvents()
+    alto_despues = _alto_renglon(pagina, "Texto de 16px")
+    assert alto_despues > alto_antes * 1.4, \
+        f"el estilo Título no cambió el renglón en pantalla ({alto_antes} → {alto_despues})"
+    print(f"OK  estilo Título sobre texto de 16px de un .cdoc: crece en el momento "
+          f"({alto_antes:g} → {alto_despues:g} px)")
 
     ventana._marcar_guardado()
     ventana.close()

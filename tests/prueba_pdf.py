@@ -27,6 +27,7 @@ modulo_documento.RUTA_RECUPERACION = os.path.join(
     os.path.dirname(preferencias.RUTA), "recuperacion.cdoc")
 
 from PySide6.QtCore import QSize
+from PySide6.QtGui import QTextCursor, QTextFormat
 from PySide6.QtPdf import QPdfDocument
 from PySide6.QtWidgets import QApplication
 
@@ -127,6 +128,23 @@ def probar(app, nombre: str, hoja: dict, carpeta: str) -> list[str]:
     # El reparto de lo que no entra es diferido y en cascada.
     for _ in range(50):
         app.processEvents()
+
+    # Al abrir, los px pasan a pt: se vuelve a poner MARCAPX en px para
+    # probar que el PDF dibuja bien el texto en px de verdad.
+    primera = ventana.paginas[0]
+    inicio = primera.toPlainText().index("MARCAPX")
+    cursor = QTextCursor(primera.document())
+    cursor.setPosition(inicio)
+    cursor.setPosition(inicio + len("MARCAPX"), QTextCursor.MoveMode.KeepAnchor)
+    formato = cursor.charFormat()
+    formato.clearProperty(QTextFormat.Property.FontPointSize)
+    formato.setProperty(QTextFormat.Property.FontPixelSize, 16)
+    cursor.setCharFormat(formato)
+    cursor.setPosition(inicio + 1)
+    en_px = cursor.charFormat()
+    assert (en_px.intProperty(QTextFormat.Property.FontPixelSize) == 16
+            and not en_px.hasProperty(QTextFormat.Property.FontPointSize)), \
+        "MARCAPX no quedó en px antes de exportar"
 
     ruta_pdf = os.path.join(carpeta, f"{hoja['tipo']}.pdf")
     ExportadorPDF().exportar(documento.paginas_con_contenido(ventana.paginas),
