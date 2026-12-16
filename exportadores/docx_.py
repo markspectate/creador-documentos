@@ -161,7 +161,14 @@ class ExportadorDOCX(Exportador):
             familias = formato.fontFamilies()
             if familias:
                 run.font.name = familias[0]
-            if formato.fontPointSize():
+            # Texto con tamaño en px (pegado de la web): va primero porque
+            # es el que Qt usa para dibujar. Al reabrir un .cdoc el fragmento
+            # trae además los pt del <body>, así que fontPointSize() no da 0.
+            # El editor diagrama a 96 dpi: 1 px = 0,75 pt.
+            tamano_px = formato.intProperty(QTextFormat.Property.FontPixelSize)
+            if tamano_px:
+                run.font.size = Pt(tamano_px * 72 / 96)
+            elif formato.fontPointSize():
                 run.font.size = Pt(formato.fontPointSize())
 
             if formato.hasProperty(QTextFormat.Property.ForegroundBrush):

@@ -109,6 +109,10 @@ def main() -> None:
     # Escribir en la hoja 1 agregó sola una hoja 2 vacía; se le pone texto
     assert len(ventana.paginas) >= 2, "no se generó la hoja siguiente"
     ventana.paginas[1].textCursor().insertText("Contenido de la segunda hoja")
+    # Texto con tamaño en px (como el pegado de la web): en Word, 16,5 pt
+    cursor_px = ventana.paginas[1].textCursor()
+    cursor_px.insertBlock()
+    cursor_px.insertHtml('<span style="font-size:22px">Texto de 22px</span>')
 
     # Bloque de código coloreado en la hoja 2 (persiste en el .cdoc)
     from herramientas import codigo as motor_codigo
@@ -192,7 +196,12 @@ def main() -> None:
     assert "Heading 1" in estilos, f"el título no quedó como Heading 1: {estilos}"
     imagenes = docx.inline_shapes
     assert len(imagenes) == 2, f"se esperaban 2 imágenes en el DOCX, hay {len(imagenes)}"
-    print("OK  contenido del DOCX verificado (título, Heading 1, 2 imágenes, 2 hojas)")
+    runs_px = [r for p in docx.paragraphs for r in p.runs if "Texto de 22px" in r.text]
+    assert runs_px, "falta el texto de 22px en el DOCX"
+    tamano_px = runs_px[0].font.size
+    assert tamano_px is not None and tamano_px.pt == 16.5, \
+        f"el texto de 22px quedó en {tamano_px.pt if tamano_px else None} pt (debería ser 16,5)"
+    print("OK  contenido del DOCX verificado (título, Heading 1, 2 imágenes, 2 hojas, 22px → 16,5 pt)")
 
     # Reedición de fórmula: el LaTeX se recupera del nombre del recurso
     assert motor_latex.latex_de_recurso(nombre) == r"\frac{x^2+1}{\sqrt{2\pi}}"
